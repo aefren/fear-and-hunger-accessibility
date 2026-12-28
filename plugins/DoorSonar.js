@@ -218,7 +218,7 @@
         // floor-collapse cracks, which carry a Transfer Player command (the
         // fall!) -- behind story switches, and those pinged as passages.
         if (event._pageIndex < 0) return null;
-        if (event.x <= 0 || event.y <= 0) return null;
+        if (event.x <= 0 && event.y <= 0) return null;
         var data = (typeof event.event === 'function') ? event.event() : null;
         if (!data || !data.pages) return null;
         // Trap tiles are never doors: a floor-collapse hole's transfer is a
@@ -259,7 +259,9 @@
         // (troop "Metal_door1"), so some locked doors carry 301s. The battle
         // exclusion below only guards the sprite-less cases (enemies that
         // grab you to another map are never doors).
-        if (DOOR_SPRITE.test(sprite) && playerPage) return 'real';
+        // Door sprites on the first row or column are parked there; contact
+        // passages on it are real exits.
+        if (DOOR_SPRITE.test(sprite) && playerPage) return event.x > 0 && event.y > 0 ? 'real' : null;
         if (hasBattle) return null;                // enemy grab/transfer: not a door
         if (!playerTransfer) return null;          // no door sprite and no player transfer
         if (!sprite) return 'contact';             // invisible threshold

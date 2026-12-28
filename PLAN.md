@@ -79,9 +79,45 @@
 - [ ] **6.5** Iterar con feedback de testers
 - [x] **6.6** Compatibilidad con mods de traducción, empezando por la traducción comunitaria al **español** (Nexus/Steam, pedido por el usuario que juega con ella). Auditoría previa del parche: reemplaza solo `www/data` (+`img`/`audio`), **no** toca la lógica del juego (los 83 `.js` son idénticos byte a byte salvo `plugins.js`, que Translator++ regenera sin añadir plugins) — de ahí la advertencia en el README de **no copiar `www/js`** para no borrar el registro de nuestros plugins. **El problema real:** 11 de los 15 plugins detectan sus objetivos por el **texto en pantalla** del evento (ContainerSonar, AltarSonar, CageSonar, FireSonar, ItemSonar, NoteSonar, SacrificeSonar, SecretSonar, TrapWarning, CorpseSonar y el menú `InteractableElementsMenu`), así que al traducir ese texto las regex dejaban de casar y los sonares enmudecían (DoorSonar/EnemySonar/WallBump se salvan porque usan nombres de sprite). **Solución:** regex **bilingües** — a cada patrón inglés se le añaden las frases españolas reales extraídas del parche. Trampas que descubrió el arnés de paridad: la traducción es inconsistente (mismo "You search the urn" como "Buscas en la urna…" y "Registras la urna…"), "Nigromancia" (no "necromancia"), el "círculo ritual" se colaba en los Blood portals (anclado con "dibujado/trazado" igual que el inglés con "is drawn"), y "You take a … talisman" se tradujo "**Recoges** un…" chocando con el patrón de botín de suelo (anclado a setas/hierbas). **Verificación:** arnés de paridad que compara página por página los datos originales vs. traducidos — las ~5 400 páginas de evento que las regex inglesas detectan en el original son **exactamente** las que las nuevas detectan en el traducido (0 faltantes, 0 de más) y el comportamiento sobre el juego en inglés no cambia. Además, la **pantalla de selección de personaje** (Map010) muestra las descripciones de clase como **imágenes** sin texto accesible, así que `ScreenReaderAccess.js` las narra desde una transcripción interna; se desdobló en `characterSelectDescriptionsEn/Es` y se elige idioma con `isSpanishTranslation()`, que detecta por los **datos instalados** (`$dataSystem.terms.commands[0]` = "Fight" vs "Luchar"), **no** por el locale del SO — así un Windows en inglés con el parche español recibe las descripciones en español. Probado cargando el plugin real en un sandbox de Node contra ambos `System.json`. Nuevas herramientas de repo: `dev_install.bat`/`installer/dev_install.ps1` (instalan en la copia de desarrollo `Fear & Hunger/` en vez de la de Steam, sin elevación) y `parche al español/` añadido a `.gitignore` (datos del juego con copyright, como `Fear & Hunger/`). Sección "Installing language mods" añadida al README. Publicado como **v0.10.0**. Verificado con NVDA en el juego con la traducción instalada: selección de personaje y los once sonares bilingües, todos confirmados por el usuario.
 
+## Fase 7 — Voz directa con Prism (diciembre 2026)
+
+- [x] **7.1** Salida por Prism 0.18.4 mediante un auxiliar de 64 bits (`speech/FnhSpeech.cs`), porque el juego es de 32 bits y Prism no publica versión x86 para Windows. `aria-live` queda como respaldo automático; nunca hablan los dos a la vez. Probado con el juego real y un auxiliar que registra los textos: menús, mapa, diálogo, combate, síntesis, recarga con F5, auxiliar ausente, sin lector, rechazo y cierre inesperado.
+- [x] **7.2** `announceSelection`: mover el cursor interrumpe; abrir una ventana encola una sola vez la opción actual. El motor selecciona la primera opción dos o tres veces al abrir, y Prism lo leía todo.
+- [x] **7.3** Voz propia del mod en el idioma del juego instalado (`ScreenReaderAccess.tr`), incluidos los mensajes de combate que el parche español deja en inglés porque el juego no los muestra.
+- [x] **7.4** Los códigos de icono (`\I[180]`) ya no se leen en opciones ni mensajes.
+- [x] **7.5** La tecla **I** funciona sin Shift. Una pulsación es una sola acción: detener la baliza ya no reabre el menú, y se ignora durante eventos y mensajes.
+- [x] **7.6** Confirmado en partidas reales con NVDA. JAWS, ZDSR y línea braille, sin probar.
+- [x] **7.7** Fallos hallados en el registro de una partida real (`speech.log`, solo en la copia de desarrollo): aviso flotante repetido al volver al mapa, nombre actual cortado, "Vacío" al guardar (ahora "Partida guardada en el archivo N"), objetivo repetido al confirmar, A/S/R cortando diálogos, y pausa entre nombre y distancia. Avanzar un diálogo corta la página anterior; lo que aparece solo espera su turno. Pendiente de oír en el juego.
+
+## Fase 8 — Mando de Xbox
+
+El juego ya acepta el mando por el motor de RPG Maker: A aceptar, B cancelar, X shift, Y menú, LB/RB página anterior/siguiente, cruceta y stick izquierdo. Las funciones propias del mod usan los controles que el motor deja libres, mediante `ScreenReaderAccess.onGamepad(control, handler)`.
+
+- [x] **8.1** Stick derecho izquierda/derecha = A/S; pulsar stick derecho = I; gatillo izquierdo = R; gatillo derecho = P; Menú = Shift+S; Vista = Tab; X + Vista = Shift+Tab. Probado con un mando simulado.
+- [x] **8.2** Una sola función por acción, llamada desde teclado y mando, en vez de duplicar condiciones en cada `keydown`.
+- [x] **8.3** README y texto del tutorial con los botones.
+- [x] **8.4** Probado con un mando real (Xbox 360 / XInput) en el mapa y los menús.
+- [x] **8.6** Tras esa partida: el primer movimiento lee siempre el elemento más cercano; tono en el primero y el último de cada lista (`list-first.wav`, `list-last.wav`) en vez de voz; el stick derecho recorre y cierra la lista; "Baliza detenida"; se ignoran dispositivos sin asignación estándar.
+- [ ] **8.7** Probar en combate Vista y X + Vista con el mando real.
+- [ ] **8.5** Atajos del propio juego que solo están en el teclado: T (encender antorcha) y C (evento común 257, "Phase").
+
+## Fase 9 — Orientación en el mapa
+
+- [x] **9.1** Salidas (`ExitFinder.js`): E / Shift+E o stick derecho abajo / arriba. Búsqueda en anchura desde el jugador; la baliza guía de esquina en esquina. Probado desde los 603 puntos de llegada del juego (mediana 2 ms; desde 36 no hay ninguna salida a pie: derrumbes en las minas, escenas sin salida y otros casos sin revisar uno a uno) y recorriendo una ruta de 60 pasos hasta cambiar de mapa, con los eventos del camino desactivados. Las rutas cruzan el menor número posible de trampas y emboscadas; en la sala de tortura la escena del torturador es inevitable.
+- [x] **9.2** Trampas de flechas: se avisa de la baldosa que dispara, no de la flecha, que espera aparcada lejos.
+- [x] **9.3** Vista / Tab en el mapa lee cuerpo, mente, hambre y estados.
+- [x] **9.4** Nombres con la frase completa; en los extremos de la lista solo suena el tono; A/S omite los recipientes ya vaciados; se quitan los avisos de ventanas que se cierran y el "no tiene efecto" de los enemigos.
+- [x] **9.5** Abrir la lista o el tutorial mientras el mapa carga ya no bloquea el juego.
+- [x] **9.6** Probado en una partida real con mando: salidas, destinos ya visitados y Vista en el mapa.
+- [x] **9.7** Fallos de esa partida: elegir una trampa ya no pone la baliza sobre ella; las salidas retoman la que se seguía tras mirar un elemento; "Puerta cerrada" se dice igual en las dos listas y solo esas van al final; el pozo que el juego llama "elevator" se nombra por su texto; se lee el resultado de las monedas.
+- [x] **9.8** Caminar solo hasta el elemento elegido (`AutoWalk.js`): G o pulsar el stick izquierdo.
+- [x] **9.9** Confirmado en una partida real con mando y NVDA, sin errores en el registro: caminar hasta objetos, puertas y cadáveres; trampas de flechas; volver a la salida seguida; monedas en combate.
+- [ ] **9.10** Sin ocurrir aún en una partida real: que la caminata se pare por un enemigo que se acerca.
+- [ ] **9.11** En combate la moneda se lee unas décimas después del mensaje con su consecuencia.
+
 ## Notas técnicas
 
-- **Región aria-live**: div oculto en el DOM que NVDA/JAWS leen automáticamente. No requiere Tolk.
+- **Voz**: Prism a través de `FnhSpeech.exe`; regiones aria-live ocultas en el DOM como respaldo (ver Fase 7).
 - **Orden de carga en plugins.js**: nuestro plugin siempre al final, después de YEP_MessageCore y OctoBattle.
-- **NW.js / Chromium**: versión del juego ≥ Chromium 69. La técnica aria-live funciona sin actualizar el runtime.
+- **NW.js / Chromium**: NW.js 0.29.0 de 32 bits, Chromium 65.0.3325.146, Node 9.7.1. La técnica aria-live funciona sin actualizar el runtime.
 - **Mouse desactivado**: F&H ya es 100% teclado. La navegación es predecible.

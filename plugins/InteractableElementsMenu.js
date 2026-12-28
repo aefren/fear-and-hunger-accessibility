@@ -79,9 +79,9 @@
  * Quick-select (no menu): press the Previous Key (A) / Next Key (S) on the map to
  * cycle through the interactable elements sorted by proximity, hearing each one
  * announced and starting its audio beacon immediately. The list refreshes on
- * every step you take: right after a step, A announces the first (closest)
- * element and S the second; while standing still, A / S walk backward / forward
- * through the list.
+ * every step you take: right after a step, either key announces the closest
+ * element; while standing still, A / S walk backward / forward through the list.
+ * A tone marks its first and last element.
  *
  * What counts as an interactable: any event whose active page the player can
  * trigger (action button or touch) and that is drawn at normal priority, PLUS
@@ -178,25 +178,31 @@
     var hearingRangeParam = parameters['Hearing Range'];
     var hearingRange = (hearingRangeParam === undefined || hearingRangeParam === '') ? 2 : parseInt(hearingRangeParam);
     if (isNaN(hearingRange)) hearingRange = 2;
-    var isKeyPressed = false;
+    var menuRequested = false;
     var beaconTimer = 0;
+    var beaconDelay = 0; // frames to hold the beacon back
     var trackingTarget = null;
     var trackingMapId = 0;
 
     // Quick-select cursor: index into the proximity-sorted interactable list,
-    // reset to the closest element (0) on every player step so A/S re-evaluate
-    // from where the player now stands. quickSelectMapId guards against carrying
+    // reset on every player step so A/S re-evaluate from where the player now
+    // stands. -1 = nothing picked since then: the next press, in either
+    // direction, reads the closest element. quickSelectMapId guards against carrying
     // a stale index across a map transition.
-    var quickSelectIndex = 0;
+    var quickSelectIndex = -1;
     var quickSelectMapId = 0;
+    var quickSelectEventId = 0;
 
     var _Scene_Map_update = Scene_Map.prototype.update;
     Scene_Map.prototype.update = function () {
         _Scene_Map_update.call(this);
-        if (this.isInteractableElementsMenuTriggered()) {
+        if (menuRequested) {
+            menuRequested = false;
             if (trackingTarget) {
+                if (trackingTarget.route) trackingTarget.route.ended = true;
                 stopTracking();
                 SoundManager.playCancel();
+                announce(tr("Beacon stopped", "Baliza detenida"));
             } else {
                 SceneManager.push(Scene_InteractableElementsMenu);
             }
@@ -207,21 +213,63 @@
         }
     };
 
-    document.addEventListener('keypress', function (event) {
-        if (event.keyCode === triggerKey) {
-            isKeyPressed = true;
-        }
+    // keydown reports the physical key, so I works with or without Shift (or
+    // Caps Lock). One press is one request, however long the key is held: that
+    // way stopping the beacon does not open the menu a frame later.
+    document.addEventListener('keydown', function (event) {
+        if (event.keyCode !== triggerKey || event.repeat) return;
+        if (event.ctrlKey || event.altKey || event.metaKey) return;
+        if (requestMenu()) event.preventDefault();
     });
 
-    document.addEventListener('keyup', function (event) {
-        if (event.keyCode === triggerKey) {
-            isKeyPressed = false;
+    // Opens the list, stops the beacon if one is active, or closes the list.
+    function requestMenu() {
+        if (SceneManager._scene instanceof Scene_InteractableElementsMenu) {
+            // popping twice would leave the map as well
+            if (SceneManager.isSceneChanging()) return false;
+            SceneManager._scene.processCancel();
+            return true;
         }
-    });
+        if (!isExploring()) return false;
+        menuRequested = true;
+        return true;
+    }
 
-    Scene_Map.prototype.isInteractableElementsMenuTriggered = function () {
-        return isKeyPressed;
-    };
+    // Exploring the map, with no event or message in progress.
+    function isExploring() {
+        if (!(SceneManager._scene instanceof Scene_Map)) return false;
+        // while the map is still loading its windows do not exist yet, and
+        // opening a menu then crashes the game
+        if (!SceneManager._scene.isActive() || SceneManager.isSceneChanging()) return false;
+        if ($gameMap && $gameMap.isEventRunning()) return false;
+        // some story scenes show messages from parallel events
+        return !($gameMessage && $gameMessage.isBusy());
+    }
+
+    if (window.ScreenReaderAccess && window.ScreenReaderAccess.onGamepad) {
+        window.ScreenReaderAccess.onGamepad('rightStickPress', requestMenu);
+        window.ScreenReaderAccess.onGamepad('rightStickLeft', function () { stepElement(-1); });
+        window.ScreenReaderAccess.onGamepad('rightStickRight', function () { stepElement(1); });
+    }
+
+    // The right stick walks the elements on the map and inside the list alike.
+    function stepElement(direction) {
+        if (isExploring()) {
+            quickSelect(direction);
+            return;
+        }
+        var scene = SceneManager._scene;
+        if (!(scene instanceof Scene_InteractableElementsMenu) || SceneManager.isSceneChanging()) return;
+        var list = scene._elementsWindow;
+        if (!list || !list.active) return;
+        var index = Math.max(0, Math.min(list.maxItems() - 1, list.index() + direction));
+        if (index === list.index() && list.maxItems() > 1) {
+            window.ScreenReaderAccess.playListBoundary(index, list.maxItems());
+            return;
+        }
+        SoundManager.playCursor();
+        window.ScreenReaderAccess.asCursorMove(function () { list.select(index); });
+    }
 
     function Scene_InteractableElementsMenu() {
         this.initialize.apply(this, arguments);
@@ -242,11 +290,13 @@
     Scene_InteractableElementsMenu.prototype.createInteractableElementsWindow = function () {
         if (Utils.RPGMAKER_NAME === "MV") {
             var interactableElementsWindow = new Window_InteractableElementsMenu();
+            this._elementsWindow = interactableElementsWindow;
             interactableElementsWindow.setHandler('cancel', interactableElementsWindow.processCancel.bind(interactableElementsWindow));
             this.addWindow(interactableElementsWindow);
         } else if (Utils.RPGMAKER_NAME === "MZ") {
             var rect = new Rectangle(0, 0, 300, 300); // Adjust size as needed
             var interactableElementsWindow = new Window_InteractableElementsMenu(rect);
+            this._elementsWindow = interactableElementsWindow;
             interactableElementsWindow.setHandler('cancel', interactableElementsWindow.processCancel.bind(interactableElementsWindow));
             this.addWindow(interactableElementsWindow);
         }
@@ -296,11 +346,11 @@
         }
 
         if (this._list.length === 0) {
-            this.addCommand("No interactable elements", null, false);
+            this.addCommand(tr("No interactable elements", "No hay elementos interactuables"), null, false);
         } else if (this.filter != "") {
-            this.addCommand("Show all elements", "", true, { filter: "" });
+            this.addCommand(tr("Show all elements", "Mostrar todos los elementos"), "", true, { filter: "" });
         } else {
-            this.addCommand("Only show elements with a name", "", true, { filter: "characterName" });
+            this.addCommand(tr("Only show elements with a name", "Mostrar solo elementos con nombre"), "", true, { filter: "characterName" });
         }
     };
 
@@ -334,9 +384,7 @@
             return;
         }
 
-        trackingTarget = element;
-        trackingMapId = $gameMap.mapId();
-        beaconTimer = 9999; // fire on the next map frame so the beacon starts immediately
+        startTrackingElement($gameMap.event(element.id));
         SoundManager.playOk();
         SceneManager.pop();
     };
@@ -532,7 +580,7 @@
             // applyLight doubles as "this is the A/S quick glance": those keys
             // cycle actionable targets only, so scenery landmarks stay in the
             // survey menu and out of the A/S rotation.
-            if (applyLight && e.isDecorationEvent()) return false;
+            if (applyLight && (e.isDecorationEvent() || isSpent(e))) return false;
             return true;
         });
         elements.sort(function (a, b) {
@@ -541,6 +589,40 @@
             return (da - db) || (a._eventId - b._eventId);
         });
         return dedupeMultiTile(elements);
+    }
+
+    // "There is nothing left here", "You already searched this shelf"...
+    // Bilingual: English + community Spanish translation.
+    var SPENT_RE = new RegExp([
+        'nothing (?:left|more|of interest|useful|valuable)', 'already (?:been )?(?:searched|looted|checked|looked|gone)',
+        '(?:chest|crate|box|barrel|bucket|urn|shelf) is empty',
+        'no queda nada', 'ya buscaste', 'ya has (?:buscado|revisado)', 'ya ha(?:n)? sido (?:registrad|revisad|recogid)',
+        'sid[oa]s? (?:completamente )?saquead', 'no hay nada (?:especialmente |m[aá]s )?(?:[uú]til|interesante|aqu[ií])',
+        '(?:cofre|caja|barril|barril de vino|cubo|urna|estante) est[aá] vac[ií][oa]'
+    ].join('|'), 'i');
+
+    // Searched containers and shelves: an earlier page gave something (items,
+    // money, a loot common event) and the active one only says that nothing is
+    // left. The full list (I) still has them.
+    function isSpent(element) {
+        if (element._pageIndex < 1 || deriveDoorLabel(element)) return false;
+        var pages = element.event().pages;
+        var onlyText = pages[element._pageIndex].list.every(function (c) {
+            return [0, 101, 401, 108, 408, 230, 250].indexOf(c.code) >= 0;
+        });
+        var text = pages[element._pageIndex].list.map(function (c) {
+            return c.code === 401 ? c.parameters[0] : '';
+        }).join(' ');
+        if (!onlyText || !SPENT_RE.test(text)) return false;
+        var gaveSomething = false;
+        for (var p = 0; p < pages.length; p++) {
+            for (var i = 0; i < pages[p].list.length; i++) {
+                var code = pages[p].list[i].code;
+                if (code === 301) return false; // a fallen enemy, not a container
+                if (p < element._pageIndex && (code === 117 || (code >= 125 && code <= 128))) gaveSomething = true;
+            }
+        }
+        return gaveSomething;
     }
 
     // Collapse a multi-tile object into a single entry. F&H spreads one object
@@ -553,7 +635,7 @@
     // derivable label are left as-is (each stays its own entry) so unrelated
     // unnamed triggers are never merged.
     function dedupeMultiTile(elements) {
-        var labels = elements.map(deriveEventLabel);
+        var labels = elements.map(function (e) { return deriveDoorLabel(e) || deriveEventLabel(e); });
         var used = [];
         var out = [];
         for (var i = 0; i < elements.length; i++) {
@@ -588,15 +670,17 @@
         var dy = element.y - $gamePlayer.y;
 
         var directions = [];
-        if (dy < 0) directions.push(Math.abs(dy) + " up");
-        if (dy > 0) directions.push(dy + " down");
-        if (dx < 0) directions.push(Math.abs(dx) + " left");
-        if (dx > 0) directions.push(dx + " right");
+        if (dy < 0) directions.push(Math.abs(dy) + tr(" up", " arriba"));
+        if (dy > 0) directions.push(dy + tr(" down", " abajo"));
+        if (dx < 0) directions.push(Math.abs(dx) + tr(" left", " izquierda"));
+        if (dx > 0) directions.push(dx + tr(" right", " derecha"));
 
         var relativeText = directions.length > 0 ? " " + directions.join(" ") + "," : "";
-        var name = label || "Event " + element._eventId;
+        var name = label || tr("Event ", "Evento ") + element._eventId;
+        // a pause before the distance: "Guard 1 down" sounds like "Guard 1"
+        if (relativeText && !/[.,:;!?]$/.test(name)) name += ",";
 
-        return name + relativeText + " at " + element.x + " " + element.y;
+        return name + relativeText + tr(" at ", " en ") + element.x + " " + element.y;
     }
 
     // Live roaming enemies have no useful map text, but their battle page points
@@ -623,7 +707,7 @@
         // branch so an already-opened door (empty active page) is still a
         // door, not sprite-named scenery.
         var doorLabel = deriveDoorLabel(element);
-        if (doorLabel) return doorLabel;
+        if (doorLabel) return doorLabel + (isShutDoor(element) ? tr(', locked', ' cerrada') : '');
 
         // Contact-transfer thresholds are silent and sprite-less by nature;
         // name the object, not whatever (usually nothing) its page contains.
@@ -663,7 +747,7 @@
         }
 
         for (var l = 0; l < lists.length; l++) {
-            var text = firstTextLine(lists[l]);
+            var text = firstSentence(lists[l]);
             if (text) return cleanLabel(text);
         }
 
@@ -677,17 +761,10 @@
         return null;
     }
 
-    // Which language to speak depends on the game data actually installed, not
-    // the OS locale. Same detection (and caching) as ScreenReaderAccess:
-    // terms.commands[0] is "Fight" in the original and "Luchar" in the
-    // community Spanish translation.
-    var _isSpanishTranslation = null;
-    function isSpanishTranslation() {
-        if (_isSpanishTranslation === null) {
-            _isSpanishTranslation = !!($dataSystem && $dataSystem.terms &&
-                $dataSystem.terms.commands && $dataSystem.terms.commands[0] === 'Luchar');
-        }
-        return _isSpanishTranslation;
+    // Wording that matches the installed game data (see ScreenReaderAccess).
+    function tr(en, es) {
+        var api = window.ScreenReaderAccess;
+        return api && api.tr ? api.tr(en, es) : en;
     }
 
     // Visible-door vocabulary, mirroring DoorSonar's DOOR_SPRITE rule so the
@@ -726,6 +803,11 @@
             var m = DOOR_SPRITE.exec(name);
             if (m && !spriteWord) spriteWord = m[1].toLowerCase();
         }
+        // The sprite may belong to another state of the story: the elevator of the
+        // Blood Pit is an open shaft until it arrives. What is there now then
+        // describes itself.
+        if (spriteWord && element._pageIndex >= 0 && !element.characterName() && !element.tileId() &&
+            pageText(element)) return null;
         // Some doors have no sprite at all: the doorway is painted into the
         // tileset and the event is an invisible trigger over it — the
         // catacomb "mystery doors" (door1, "The door seems to be open..."),
@@ -740,9 +822,30 @@
         if (!spriteWord) return null;
         var labels = DOOR_LABELS[spriteWord];
         if (!labels) return null;
-        return isSpanishTranslation() ? labels.es : labels.en;
+        return tr(labels.en, labels.es);
     }
 
+    function pageText(element) {
+        return element.page().list.map(function (c) {
+            return c.code === 401 ? c.parameters[0] : '';
+        }).join(' ').trim();
+    }
+
+    // Doors that open freely just open, or ask first; the others explain what
+    // holds them shut. Bilingual: English + community Spanish translation.
+    var SHUT_RE = /locked|sealed|stuck|blocks your|blocking your|collapsed|no way (?:of|to)|cerrad[ao]|sellad[ao]|atascad[ao]|bloquea|derrumb|no hay forma/i;
+
+    // One drawn door is often several events and only one of them has the text,
+    // so the neighbouring parts count too.
+    function isShutDoor(element) {
+        return $gameMap.events().some(function (part) {
+            return part._pageIndex >= 0 && Math.abs(part.x - element.x) <= 1 && Math.abs(part.y - element.y) <= 1 &&
+                part.isNormalPriority() && !part.isThrough() && deriveDoorLabel(part) !== null &&
+                part.page().list.every(function (c) { return c.code !== 201; }) && SHUT_RE.test(pageText(part));
+        });
+    }
+
+    var SOFT_GROUND_RE = /ground feels soft|suelo se siente suave/i;
     var PASSAGE_LABEL = { en: 'Passage', es: 'Pasaje' };
 
     // A localized object name ("Passage"/"Pasaje") for contact-transfer
@@ -753,7 +856,11 @@
     // anything else, letting the normal derivation run.
     function derivePassageLabel(element) {
         if (typeof element.isContactPassageEvent !== 'function' || !element.isContactPassageEvent()) return null;
-        return isSpanishTranslation() ? PASSAGE_LABEL.es : PASSAGE_LABEL.en;
+        // a pit the player has to act on, or ground that may give way, describes
+        // itself better
+        var text = firstSentence(element.list());
+        if (text && (element.page().trigger === 0 || SOFT_GROUND_RE.test(text))) return null;
+        return tr(PASSAGE_LABEL.en, PASSAGE_LABEL.es);
     }
 
     // Sprites that are a generic gore pile or crowd filler, not a nameable
@@ -820,10 +927,10 @@
         }
 
         name = cleanLabel(name);
-        if (!name) return 'Corpse';
+        if (!name) return tr('Corpse', 'Cadáver');
         name = name.charAt(0).toUpperCase() + name.slice(1);
-        if (/skeleton|corpse|body|remains|carcass/i.test(name)) return name;
-        return name + ' corpse';
+        if (/skeleton|corpse|body|remains|carcass|esqueleto|cad[áa]ver|cuerpo|restos/i.test(name)) return name;
+        return tr(name + ' corpse', 'Cadáver de ' + name);
     }
 
     // Mirrors EnemySonar's definition of a live roaming enemy: active page,
@@ -884,16 +991,17 @@
         }
     }
 
-    function firstTextLine(list) {
+    // The first sentence of the first message. A message box wraps its text over
+    // several 401 lines, so keep adding lines until one ends a sentence.
+    function firstSentence(list) {
         if (!list) return null;
+        var text = '';
         for (var i = 0; i < list.length; i++) {
             var c = list[i];
-            // 401 = a line of a Show Text command. Skip blank lines.
-            if (c.code === 401 && c.parameters[0] && c.parameters[0].trim()) {
-                return c.parameters[0].trim();
-            }
+            if (c.code === 401) text = (text + ' ' + (c.parameters[0] || '')).trim();
+            if (text && (c.code !== 401 || /[.!?:…"]$/.test(cleanLabel(text)))) return text;
         }
-        return null;
+        return text || null;
     }
 
     function cleanLabel(text) {
@@ -903,7 +1011,7 @@
             .replace(/[\{\}\^]/g, '')                 // size/format escapes
             .replace(/\s+/g, ' ')
             .trim();
-        if (text.length > 60) text = text.slice(0, 57) + '...';
+        if (text.length > 100) text = text.slice(0, 97).replace(/\s+\S*$/, '') + '...';
         return text;
     }
 
@@ -918,9 +1026,38 @@
         }
     }
 
+    // For ExitFinder and AutoWalk: the same names, and the same single beacon. A
+    // route is { next: function() -> {x, y, dist, turned} for the point to walk to
+    // now, or null once there is nowhere left to go }; it gets ended = true when
+    // the player stops the beacon.
+    window.AccessibilityElements = {
+        label: deriveEventLabel,
+        doorLabel: deriveDoorLabel,
+        isShutDoor: isShutDoor,
+        isLiveEnemy: function (element) { return deriveLiveEnemyLabel(element) !== null; },
+        isExploring: isExploring,
+        inSight: function (element) {
+            return hasLineOfSight($gamePlayer.x, $gamePlayer.y, element.x, element.y);
+        },
+        followRoute: function (route, delay) {
+            trackingTarget = { route: route };
+            trackingMapId = $gameMap.mapId();
+            beaconTimer = 9999;
+            beaconDelay = delay || 0;
+        },
+        // what the beacon points at: { id } of an event, { route }, or null
+        target: function () { return trackingTarget; },
+        stop: stopTracking
+    };
+
     // Point the audio beacon at a live Game_Event and fire it immediately on the
     // next map frame (the same effect as picking the element from the menu).
     function startTrackingElement(element) {
+        // A beacon invites the player to walk to it: never put one on a trap.
+        if (window.AccessibilityTraps && window.AccessibilityTraps.isArmed(element)) {
+            if (trackingTarget && !trackingTarget.route) stopTracking();
+            return;
+        }
         trackingTarget = {
             x: element.x,
             y: element.y,
@@ -929,33 +1066,45 @@
         };
         trackingMapId = $gameMap.mapId();
         beaconTimer = 9999; // fire on the next frame so the beacon starts at once
+        beaconDelay = 0;
     }
 
     // A / S quick-select: move the cursor through the proximity-sorted list
     // (direction -1 = previous/closer, +1 = next/farther), then announce the
-    // element and start its beacon in one go. The cursor was reset to 0 on the
-    // last step, so the first A clamps to the closest element and the first S
-    // advances to the second.
+    // element and start its beacon in one go. The first press after a step reads
+    // the closest element whichever the direction.
     function quickSelect(direction) {
         // A/S honours lighting (pass true); the survey menu does not.
         var elements = sortedInteractableElements(true);
         if (elements.length === 0) {
-            announce("No interactable elements");
+            announce(tr("No interactable elements", "No hay elementos interactuables"));
             return;
         }
 
         if ($gameMap.mapId() !== quickSelectMapId) {
             quickSelectMapId = $gameMap.mapId();
-            quickSelectIndex = 0;
+            quickSelectIndex = -1;
         }
 
+        var previousIndex = quickSelectIndex;
         quickSelectIndex += direction;
         if (quickSelectIndex < 0) quickSelectIndex = 0;
         if (quickSelectIndex > elements.length - 1) quickSelectIndex = elements.length - 1;
 
         var element = elements[quickSelectIndex];
-        announce(describeElement(element));
+        // pushing against the end of the list: the tone is enough, the element
+        // has just been read
+        var atEnd = previousIndex === quickSelectIndex && elements.length > 1 &&
+            element._eventId === quickSelectEventId;
+        quickSelectEventId = element._eventId;
+        if (!atEnd) announce(describeElement(element));
+        if (window.ScreenReaderAccess && window.ScreenReaderAccess.playListBoundary) {
+            window.ScreenReaderAccess.playListBoundary(quickSelectIndex, elements.length);
+        }
         startTrackingElement(element);
+        // let the first/last tone be heard before the beacon's first ping
+        var atBoundary = quickSelectIndex === 0 || quickSelectIndex === elements.length - 1;
+        if (atBoundary && elements.length > 1) beaconDelay = 15;
     }
 
     // Refresh the quick-select cursor on every real step so A/S always start
@@ -963,7 +1112,7 @@
     var _Game_Player_increaseSteps = Game_Player.prototype.increaseSteps;
     Game_Player.prototype.increaseSteps = function () {
         _Game_Player_increaseSteps.call(this);
-        quickSelectIndex = 0;
+        quickSelectIndex = -1;
         quickSelectMapId = $gameMap.mapId();
     };
 
@@ -972,8 +1121,7 @@
         // Shift+S belongs to the sonar sounds tutorial (SonarTutorialMenu):
         // shifted presses are not quick-select.
         if (event.shiftKey) return;
-        if (!(SceneManager._scene instanceof Scene_Map)) return;
-        if ($gameMap && $gameMap.isEventRunning()) return;
+        if (!isExploring()) return;
         event.preventDefault();
         quickSelect(event.keyCode === prevKey ? -1 : 1);
     });
@@ -994,6 +1142,16 @@
         var ev = (trackingTarget.id != null) ? $gameMap.event(trackingTarget.id) : null;
         var tx = ev ? ev.x : trackingTarget.x;
         var ty = ev ? ev.y : trackingTarget.y;
+        if (trackingTarget.route) {
+            var point = trackingTarget.route.next();
+            if (!point) {
+                stopTracking();
+                return;
+            }
+            tx = point.x;
+            ty = point.y;
+            if (point.turned) beaconTimer = 9999; // new direction: say so at once
+        }
 
         var dx = tx - player.x; // + = target to the right
         var dy = ty - player.y; // + = target below (south)
@@ -1010,6 +1168,10 @@
         // Two fixed cadences: fast within Near Threshold tiles, slow beyond it.
         var interval = (dist <= nearThreshold) ? nearInterval : farInterval;
 
+        if (beaconDelay > 0) {
+            beaconDelay--;
+            return;
+        }
         beaconTimer++;
         if (beaconTimer < interval) return;
         beaconTimer = 0;
@@ -1228,7 +1390,8 @@
     //     trap-named events and crack-text events are excluded outright.
     Game_Event.prototype.isContactPassageEvent = function () {
         if (this._pageIndex < 0) return false;
-        if (this.x <= 0 || this.y <= 0) return false;
+        // some maps have real exits on their very first column
+        if (this.x <= 0 && this.y <= 0) return false;
         var data = (typeof this.event === 'function') ? this.event() : null;
         if (!data || !data.pages) return false;
         if (data.name && /trap/i.test(data.name)) return false;

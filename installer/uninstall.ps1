@@ -9,6 +9,7 @@ try {
     Write-Step "Looking for the game..."
     $game = Resolve-GameFolder
     Write-Ok "Found game at: $game"
+    Assert-GameClosed $game
 
     $pluginsDir = Join-Path $game 'www\js\plugins'
     $pluginsJs  = Join-Path $game 'www\js\plugins.js'
@@ -28,6 +29,7 @@ try {
         $f = Join-Path $pluginsDir ($n + '.js')
         if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
     }
+    Remove-SpeechHelper -Game $game
     Write-Ok "Removed plugin files."
 
     if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }

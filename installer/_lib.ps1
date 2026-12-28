@@ -66,6 +66,38 @@ function Get-ModPluginNames {
     return $ordered
 }
 
+# The speech helper (Prism) lives in its own folder, away from the game's files.
+function Get-SpeechFolder { param([string]$Game) return (Join-Path $Game 'www\js\speech') }
+
+# Windows keeps a running program's files locked, so replacing or removing the
+# helper would fail halfway through. Call this before changing anything.
+function Assert-GameClosed {
+    param([string]$Game)
+    $exe = Join-Path (Get-SpeechFolder $Game) 'FnhSpeech.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { return }
+    try { [System.IO.File]::Open($exe, 'Open', 'ReadWrite', 'None').Close() }
+    catch [System.IO.IOException] { throw 'Fear & Hunger is still running. Close the game and try again.' }
+}
+
+function Install-SpeechHelper {
+    param([string]$Source, [string]$Game)
+    $target = Get-SpeechFolder $Game
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    Copy-Item -Path (Join-Path $Source '*') -Destination $target -Recurse -Force
+}
+
+# Deletes only what Install-SpeechHelper put there.
+function Remove-SpeechHelper {
+    param([string]$Game)
+    $target = Get-SpeechFolder $Game
+    if (-not (Test-Path -LiteralPath $target)) { return }
+    foreach ($item in @('FnhSpeech.exe', 'prism.dll', 'LICENSES', 'speech.log', 'list-first.wav', 'list-last.wav')) {
+        $path = Join-Path $target $item
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+    }
+    if (-not (Get-ChildItem -LiteralPath $target -Force)) { Remove-Item -LiteralPath $target -Force }
+}
+
 # Read/write helpers that never emit a UTF-8 BOM (which some loaders choke on).
 function Read-Text  { param([string]$Path) return [System.IO.File]::ReadAllText($Path) }
 function Write-Text { param([string]$Path, [string]$Text) [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false))) }

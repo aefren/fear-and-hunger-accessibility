@@ -51,6 +51,49 @@
         return _isSpanishTranslation;
     }
 
+    // The mod's own words, in the language of the installed game.
+    function tr(en, es) {
+        return isSpanishTranslation() ? es : en;
+    }
+
+    // Battle results the game never shows (its battle log is switched off) and only
+    // this plugin speaks. That is why the Spanish translation left them in English.
+    // Used for speech alone; anything the game does draw keeps its own text.
+    var spanishBattleMessages = {
+        actionFailure: ["There was no effect on %1!", "¡No tiene efecto en %1!"],
+        actorDamage: ["%1 took %2 damage!", "¡%1 recibe %2 de daño!"],
+        actorDrain: ["%1 was drained of %2 %3!", "¡A %1 le drenan %3 de %2!"],
+        actorGain: ["%1 gained %2 %3!", "¡%1 gana %3 de %2!"],
+        actorLoss: ["%1 lost %2 %3!", "¡%1 pierde %3 de %2!"],
+        actorNoDamage: ["%1 took no damage!", "¡%1 no recibe daño!"],
+        actorNoHit: ["Miss! %1 took no damage!", "¡Fallo! ¡%1 no recibe daño!"],
+        actorRecovery: ["%1 recovered %2 %3!", "¡%1 recupera %3 de %2!"],
+        evasion: ["%1 evaded the attack!", "¡%1 esquiva el ataque!"],
+        magicEvasion: ["%1 nullified the magic!", "¡%1 anula la magia!"]
+    };
+    var spokenMessages = null;
+
+    // Run build() with the untranslated messages above swapped for Spanish ones.
+    function withSpokenMessages(build) {
+        if (!isSpanishTranslation()) return build();
+        var terms = $dataSystem.terms;
+        var original = terms.messages;
+        if (!spokenMessages) {
+            spokenMessages = Object.assign({}, original);
+            Object.keys(original).forEach(function(id) {
+                // enemyDamage, enemyLoss... share the wording of their actor twin
+                var entry = spanishBattleMessages[id.replace(/^enemy/, 'actor')];
+                if (entry && original[id] === entry[0]) spokenMessages[id] = entry[1];
+            });
+        }
+        terms.messages = spokenMessages;
+        try {
+            return build();
+        } finally {
+            terms.messages = original;
+        }
+    }
+
     // nice easy way to specify the css
     var srOnlyCss = `position: absolute; 
         width: 1px; 
@@ -106,6 +149,10 @@
         var displayEscapeCharactersRegex = /[\{\}^]/g;
         var colourOnlyRegex = /\\*c\[\d+\]/g;
         var resetColorRegex = /RESETCOLOR/g;
+        // An icon is decoration in front of a name ("\I[180]Blue vial"). Callers that
+        // want it spoken have already swapped it for a name (replaceIconsWithNames).
+        // Must run while the escape character is still there to anchor the match.
+        var iconRegex = /[\x1b\\]+I\[\d+\]/gi;
         var unprintableSymbolsRegex = /[]/g;
         return text
             .replace("<WordWrap>", " ")
@@ -114,6 +161,7 @@
             .replace("<br>", " ")
             .replace("<BR>", " ")
             .replace(resetColorRegex, "")
+            .replace(iconRegex, "")
             .replace(unprintableSymbolsRegex, "")
             .replace(displayEscapeCharactersRegex, "")
             .replace(colourOnlyRegex, "");
@@ -252,11 +300,146 @@
         getSrElement().innerText = "";
     }
 
-    var assertiveTimer = null;
+    // Development log of everything spoken: when, through which output, and
+    // whether it interrupts (I) or queues (Q). Only written if www/js/speech/speech.log
+    // already exists; dev_install creates it, the players' installer does not.
+    var speechLogPath = null;
+
+    function openSpeechLog() {
+        if (typeof require !== 'function' || !process.mainModule) return;
+        var path = require('path');
+        var file = path.join(path.dirname(process.mainModule.filename), 'js', 'speech', 'speech.log');
+        if (!require('fs').existsSync(file)) return;
+        speechLogPath = file;
+        logSpeech('---- game started ' + new Date().toString());
+        window.addEventListener('gamepadconnected', function(event) {
+            logSpeech('gamepad connected: ' + event.gamepad.id + ', mapping "' + event.gamepad.mapping + '"');
+        });
+    }
+
+    function logSpeech(entry) {
+        if (!speechLogPath) return;
+        var now = new Date();
+        var time = now.toTimeString().slice(0, 8) + '.' + ('00' + now.getMilliseconds()).slice(-3);
+        try {
+            require('fs').appendFileSync(speechLogPath, time + ' ' + entry.replace(/\s+/g, ' ') + '\r\n');
+        } catch (e) {
+            speechLogPath = null; // never let the log get in the way of the game
+        }
+    }
+
+    // Direct speech through Prism (see speech/FnhSpeech.cs). The game is 32-bit
+    // and Prism is not, so a small helper process does the talking. While it has
+    // a screen reader connected, everything is spoken there and the live regions
+    // stay untouched -- using both would say everything twice. In every other
+    // case (helper missing or crashed, Narrator, macOS, Linux) the live regions
+    // carry on as they always have.
+    var speechHelper = null;
+    var speechHelperReady = false;
+
+    function startSpeechHelper() {
+        if (typeof require !== 'function' || process.platform !== 'win32') return;
+        var path = require('path');
+        var exe = path.join(path.dirname(process.mainModule.filename), 'js', 'speech', 'FnhSpeech.exe');
+        if (!require('fs').existsSync(exe)) return;
+
+        function stopped(reason) {
+            if (speechHelper) logSpeech('helper stopped: ' + reason);
+            speechHelper = null;
+            speechHelperReady = false;
+        }
+
+        try {
+            speechHelper = require('child_process').spawn(exe, [], {
+                stdio: ['pipe', 'pipe', 'ignore'],
+                windowsHide: true
+            });
+        } catch (e) {
+            return logSpeech('helper did not start: ' + e);
+        }
+        speechHelper.on('error', stopped);
+        speechHelper.on('exit', stopped);
+        speechHelper.stdin.on('error', stopped);
+        speechHelper.stdout.setEncoding('utf8');
+        var partial = '';
+        speechHelper.stdout.on('data', function(chunk) {
+            var lines = (partial + chunk).split(/\r?\n/);
+            partial = lines.pop();
+            lines.forEach(function(line) {
+                if (line) logSpeech('helper says ' + line);
+                if (line[0] === 'R') {
+                    speechHelperReady = true;
+                } else if (line[0] === 'N') {
+                    speechHelperReady = false;
+                } else if (line[0] === 'F') {
+                    // could not be spoken: say it the other way
+                    speakThroughLiveRegions(line.slice(2), line[1] === 'I');
+                }
+            });
+        });
+
+        // F5 reloads the page inside the same process; let go of this helper
+        // (it exits when its input closes) before the new page starts its own.
+        window.addEventListener('unload', function() {
+            if (!speechHelper) return;
+            speechHelper.removeAllListeners();
+            speechHelper.stdout.removeAllListeners();
+            speechHelper.stdin.end();
+        });
+    }
+
+    // Some windows announce the same entry several times within a frame or two;
+    // hold an interruption back that long so only the last one is spoken (the
+    // assertive live region does the same). Queued text must keep its place
+    // behind it.
+    var heldInterrupt = null;
+    var heldInterruptTimer = null;
+    var INTERRUPT_SETTLE_MS = 20;
+
+    function sendHeldInterrupt() {
+        clearTimeout(heldInterruptTimer);
+        var line = heldInterrupt;
+        heldInterrupt = null;
+        if (!line || !speechHelper) return;
+        logSpeech('prism I ' + line);
+        speechHelper.stdin.write('I' + line + '\n');
+    }
+
+    function sendToSpeechHelper(line, interrupt) {
+        if (interrupt) {
+            clearTimeout(heldInterruptTimer);
+            heldInterrupt = line;
+            heldInterruptTimer = setTimeout(sendHeldInterrupt, INTERRUPT_SETTLE_MS);
+        } else {
+            sendHeldInterrupt();
+            logSpeech('prism Q ' + line);
+            speechHelper.stdin.write('Q' + line + '\n');
+        }
+    }
+
     function setTextTo(message, interrupt) {
         var formattedMessage = sanitizeForScreenReader(message);
         addToLog(formattedMessage);
+        // whatever interrupts also outdates an opening entry not spoken yet
+        if (interrupt) openingSelections = [];
+        playerAdvancedAt = 0;
 
+        // The helper would speak even while the game is in the background. Screen
+        // readers ignore live regions there, so those take over: silent then, yet
+        // still audible should hasFocus() ever be wrong.
+        if (speechHelper && speechHelperReady && document.hasFocus()) {
+            // The DOM used to collapse line breaks and indentation for us.
+            var line = formattedMessage.replace(/[\s\x00-\x1f]+/g, ' ').replace(/ ([:.,])/g, '$1').trim();
+            if (line) sendToSpeechHelper(line, interrupt);
+            return;
+        }
+
+        speakThroughLiveRegions(formattedMessage, interrupt);
+    }
+
+    var assertiveTimer = null;
+    function speakThroughLiveRegions(formattedMessage, interrupt) {
+        logSpeech('aria  ' + (interrupt ? 'I ' : 'Q ') + (document.hasFocus() ? '' : '(background) ') + formattedMessage);
         if (interrupt) {
             stopPoliteQueue();
             if (assertiveTimer) {
@@ -282,12 +465,176 @@
         queuePolite(formattedMessage);
     }
 
+    // Whether the player is moving a cursor right now, as opposed to a window
+    // selecting its first entry as it opens. Moving on should cut off the entry
+    // just left behind; a window that opens must not cut off what led to it (the
+    // dialogue before a choice, the damage before the next battle command).
+    // Window_BattleActor and friends replace the base method, so wrap every
+    // definition. Counted, because an override may call the base one.
+    var cursorMoves = 0;
+    function cursorIsMoving() {
+        return cursorMoves > 0;
+    }
+    [
+        Window_Selectable, Window_ActorCommand, Window_BattleActor, Window_BattleEnemy
+    ].forEach(function(windowClass) {
+        var proto = windowClass.prototype;
+        if (!proto.hasOwnProperty('processCursorMove')) return;
+        var original = proto.processCursorMove;
+        proto.processCursorMove = function() {
+            cursorMoves++;
+            try {
+                return original.apply(this, arguments);
+            } finally {
+                cursorMoves--;
+            }
+        };
+    });
+
+    // Preload our plain WAVs separately from MV's Ogg/M4A game assets. A
+    // missing cue in a manual installation must never block speech or the game.
+    var firstCue = new Audio('js/speech/list-first.wav');
+    var lastCue = new Audio('js/speech/list-last.wav');
+
+    function playListBoundary(index, count) {
+        if (count < 2 || !WebAudio._context) return;
+        var cue = index === 0 ? firstCue : index === count - 1 ? lastCue : null;
+        if (!cue || cue.readyState < 2 || cue.error) return;
+        cue.volume = AudioManager.masterVolume * AudioManager.seVolume / 100;
+        if (!cue.volume) return;
+        firstCue.pause();
+        lastCue.pause();
+        cue.currentTime = 0;
+        var playback = cue.play();
+        if (playback) playback.catch(function() {}); // interrupted by faster navigation
+    }
+
+    function speakSelection(win, text, interrupt) {
+        setTextTo(text, interrupt);
+        if (!(win instanceof Window_NameInput)) {
+            playListBoundary(win.index(), win.maxItems());
+        }
+    }
+
+    // Announce the entry a window's cursor is on. While the player moves the
+    // cursor, speak at once. A window that opens selects its entry two or three
+    // times in a row (initialize, refresh, jump to the last used entry); wait for
+    // that burst to settle and say only where the cursor ended up. Windows not in
+    // use stay quiet: the engine re-selects their entry when they are activated,
+    // and some re-select it as the player confirms, which must not be read again.
+    // interruptOnOpen is for lists that open because the player just picked a
+    // command (targets, party members, save slots): nothing before them is worth
+    // waiting for.
+    var openingSelections = [];
+    var openingTimer = null;
+    var OPENING_SETTLE_MS = 80;
+
+    function announceSelection(sourceWindow, text, interruptOnOpen) {
+        // Moving before the opening timer fires supersedes the initial entry.
+        openingSelections = openingSelections.filter(function(s) { return s.window !== sourceWindow; });
+        if (cursorIsMoving()) {
+            speakSelection(sourceWindow, text, true);
+            return;
+        }
+        openingSelections.push({
+            window: sourceWindow, scene: SceneManager._scene, text: text, interrupt: interruptOnOpen
+        });
+        clearTimeout(openingTimer);
+        openingTimer = setTimeout(function() {
+            var settled = openingSelections;
+            openingSelections = [];
+            settled.forEach(function(s) {
+                // leaving a scene can re-select an entry in a window about to go
+                if (s.scene !== SceneManager._scene || SceneManager.isSceneChanging()) return;
+                if (s.window.active) speakSelection(s.window, s.text, s.interrupt);
+            });
+        }, OPENING_SETTLE_MS);
+    }
+
     // Public announce API so sibling accessibility plugins (e.g. TrapWarning)
-    // can speak through the same sanitize + aria-live path instead of writing to
-    // the DOM themselves. interrupt=true routes through the assertive region.
+    // can speak through the same path instead of writing to the DOM themselves.
+    // interrupt=true cuts off current speech. tr(en, es) picks the wording that
+    // matches the installed game data.
     window.ScreenReaderAccess = window.ScreenReaderAccess || {};
     window.ScreenReaderAccess.announce = function(message, interrupt) {
         setTextTo(message, interrupt);
+    };
+    window.ScreenReaderAccess.tr = tr;
+    window.ScreenReaderAccess.playListBoundary = playListBoundary;
+    window.ScreenReaderAccess.isMapPaused = function() { return _srMapPaused; };
+    // Run move() as a cursor movement made by the player: what it selects is
+    // announced at once, cutting off the previous entry.
+    window.ScreenReaderAccess.asCursorMove = function(move) {
+        cursorMoves++;
+        try {
+            move();
+        } finally {
+            cursorMoves--;
+        }
+    };
+
+    // Gamepad access to the mod's own functions. The engine handles A, B, X, Y,
+    // LB, RB, the d-pad and the left stick; these are the controls it leaves free.
+    // Plugins register with ScreenReaderAccess.onGamepad(control, handler) next to
+    // their keydown listener. handler(xHeld) runs once per press.
+    var gamepadControls = {
+        leftTrigger: function(pad) { return buttonValue(pad, 6); },
+        rightTrigger: function(pad) { return buttonValue(pad, 7); },
+        view: function(pad) { return buttonValue(pad, 8); },
+        menu: function(pad) { return buttonValue(pad, 9); },
+        leftStickPress: function(pad) { return buttonValue(pad, 10); },
+        rightStickPress: function(pad) { return buttonValue(pad, 11); },
+        rightStickLeft: function(pad) { return -stickAxis(pad, 2, 3); },
+        rightStickRight: function(pad) { return stickAxis(pad, 2, 3); },
+        rightStickUp: function(pad) { return -stickAxis(pad, 3, 2); },
+        rightStickDown: function(pad) { return stickAxis(pad, 3, 2); }
+    };
+    var gamepadHandlers = {};
+    var gamepadHeld = {};
+    // Sticks and triggers are analog: release lower than press, so one that
+    // hovers around the threshold does not fire repeatedly.
+    var GAMEPAD_PRESS = 0.6;
+    var GAMEPAD_RELEASE = 0.35;
+
+    function buttonValue(pad, index) {
+        var button = pad.buttons[index];
+        return button ? button.value : 0;
+    }
+
+    // A diagonal push counts only for the axis it leans to.
+    function stickAxis(pad, axis, otherAxis) {
+        var value = pad.axes[axis] || 0;
+        return Math.abs(value) > Math.abs(pad.axes[otherAxis] || 0) ? value : 0;
+    }
+
+    function updateGamepadControls(pad) {
+        // Other devices (some Bluetooth audio adapters...) also show up as
+        // gamepads; only this mapping guarantees which button is which.
+        if (pad.mapping !== 'standard') return;
+        var held = gamepadHeld[pad.index] = gamepadHeld[pad.index] || {};
+        Object.keys(gamepadControls).forEach(function(control) {
+            var value = gamepadControls[control](pad);
+            var wasHeld = !!held[control];
+            held[control] = value > (wasHeld ? GAMEPAD_RELEASE : GAMEPAD_PRESS);
+            if (!held[control] || wasHeld) return;
+            // a gamepad is also read while another window is in use
+            if (!gamepadHandlers[control] || !document.hasFocus()) return;
+            var xHeld = buttonValue(pad, 2) > 0.5;
+            logSpeech('gamepad ' + control + (xHeld ? ' + X' : ''));
+            // the engine may be halfway through updating a window: run afterwards,
+            // as a key press would
+            setTimeout(function() { gamepadHandlers[control](xHeld); }, 0);
+        });
+    }
+
+    var _Input_updateGamepadState = Input._updateGamepadState;
+    Input._updateGamepadState = function(gamepad) {
+        _Input_updateGamepadState.call(this, gamepad);
+        updateGamepadControls(gamepad);
+    };
+
+    window.ScreenReaderAccess.onGamepad = function(control, handler) {
+        gamepadHandlers[control] = handler;
     };
 
     // attempted core engine overrides
@@ -325,6 +672,10 @@
         Window_BattleLog_displayMiss: Window_BattleLog.prototype.displayMiss,
         Window_BattleLog_displayEvasion: Window_BattleLog.prototype.displayEvasion,
         Window_BattleLog_displayFailure: Window_BattleLog.prototype.displayFailure,
+        Window_Message_updateInput: Window_Message.prototype.updateInput,
+        Window_ChoiceList_callOkHandler: Window_ChoiceList.prototype.callOkHandler,
+        Scene_Save_onSaveSuccess: Scene_Save.prototype.onSaveSuccess,
+        Scene_Save_onSaveFailure: Scene_Save.prototype.onSaveFailure,
         Window_NameInput_select: Window_NameInput.prototype.select,
         Window_NameInput_processCursorMove: Window_NameInput.prototype.processCursorMove,
         Window_NameInput_refresh: Window_NameInput.prototype.refresh,
@@ -349,6 +700,29 @@
         }
     }
 
+    // When the player moves a dialogue on, the next page cuts off the one they left
+    // behind. Pages that follow on their own, or after something else was said
+    // (an item received...), wait their turn. Watching the message window rather
+    // than keys makes this work the same for keyboard, gamepad and mouse.
+    var playerAdvancedAt = 0;
+    var ADVANCE_WINDOW_MS = 500;
+
+    function playerJustAdvanced() {
+        return Date.now() - playerAdvancedAt < ADVANCE_WINDOW_MS;
+    }
+
+    Window_Message.prototype.updateInput = function() {
+        var wasPaused = this.pause;
+        var result = overrides.Window_Message_updateInput.call(this);
+        if (wasPaused && !this.pause) playerAdvancedAt = Date.now();
+        return result;
+    };
+
+    Window_ChoiceList.prototype.callOkHandler = function() {
+        playerAdvancedAt = Date.now();
+        overrides.Window_ChoiceList_callOkHandler.call(this);
+    };
+
     Window_Message.prototype.startMessage = function() {
         overrides.Window_Message_startMessage.call(this);
         var allText = $gameMessage.allText();
@@ -365,7 +739,7 @@
             output = `${faceText}: ${output}`;
         }
 
-        setTextTo(output);
+        setTextTo(output, playerJustAdvanced());
     }
 
     Window_ScrollText.prototype.startMessage = function() {
@@ -428,12 +802,13 @@
     };
 
     // F&H uses abbreviated command names in System.json to save screen space.
-    // Expand the known short forms so the screen reader reads the full word.
+    // Expand the known short forms so the screen reader reads the full word. The
+    // Spanish translation keeps the same abbreviations.
     var commandNameExpansions = {
-        'Q':  'Quit',
-        'Sk': 'Skills',
-        'Eq': 'Equipment',
-        'St': 'Status'
+        'Q':  { en: 'Quit', es: 'Salir' },
+        'Sk': { en: 'Skills', es: 'Habilidades' },
+        'Eq': { en: 'Equipment', es: 'Equipo' },
+        'St': { en: 'Status', es: 'Estado' }
     };
 
     // DreamX_ChoiceHelp attaches a per-choice explanation (ChoiceMessage /
@@ -465,9 +840,10 @@
             // escape codes, which render correctly on screen via drawTextEx but
             // would otherwise reach the screen reader as literal "\N[4]" text.
             var rawName = this.convertEscapeCharacters(command.name);
-            var name = commandNameExpansions[rawName] || rawName;
+            var expansion = commandNameExpansions.hasOwnProperty(rawName) ? commandNameExpansions[rawName] : null;
+            var name = expansion ? tr(expansion.en, expansion.es) : rawName;
             var help = choiceHelpTextFor(this);
-            setTextTo(help ? name + ". " + help : name);
+            announceSelection(this, help ? name + ". " + help : name);
         }
     }
 
@@ -477,9 +853,9 @@
         if (item) {
             if (item.description) {
                 var description = replaceIconsWithNames(item.description);
-                setTextTo(item.name + ": " + description);
+                announceSelection(this, item.name + ": " + description);
             } else {
-                setTextTo(item.name);
+                announceSelection(this, item.name);
             }
         }
     }
@@ -516,7 +892,7 @@
             }
             // interrupt so arrowing quickly through options jumps straight to the
             // focused one instead of queueing each name + description
-            setTextTo(optionText, true);
+            announceSelection(this, optionText, true);
         }
     }
 
@@ -538,13 +914,13 @@
     function describeHunger(actor) {
         if (typeof Galv === "undefined" || !Galv.BM || !Galv.BM.xpText) return null;
         if (actor.isMaxLevel()) return null;
-        var label = Galv.BM.xpLabel || "Hunger";
+        var label = tr(Galv.BM.xpLabel || "Hunger", "Hambre");
         return label + " " + actor.nextRequiredExp();
     }
 
     function describeActorStatus(actor) {
         var parts = [actor.name()];
-        parts.push("Level " + actor.level);
+        parts.push(tr("Level ", "Nivel ") + actor.level);
         if (actor.currentClass()) {
             parts.push(actor.currentClass().name);
         }
@@ -552,19 +928,49 @@
         if (hunger) {
             parts.push(hunger);
         }
-        parts.push(TextManager.hp + " " + actor.hp + " of " + actor.mhp);
-        parts.push(TextManager.mp + " " + actor.mp + " of " + actor.mmp);
+        parts.push(TextManager.hp + " " + actor.hp + tr(" of ", " de ") + actor.mhp);
+        parts.push(TextManager.mp + " " + actor.mp + tr(" of ", " de ") + actor.mmp);
         var states = actor.states();
         if (states && states.length > 0) {
             var stateNames = states
                 .map(function(state) { return state.name; })
                 .filter(function(name) { return name; });
             if (stateNames.length > 0) {
-                parts.push("States: " + stateNames.join(", "));
+                parts.push(tr("States: ", "Estados: ") + stateNames.join(", "));
             }
         }
         return parts.join(". ");
     }
+
+    // A coin toss shows its result only as an animation: the coin lands on heads
+    // or tails. Say it as it lands; with a lucky coin there are two.
+    var coinInTheAir = false;
+    function watchCoin(animationId) {
+        var animation = $dataAnimations[animationId];
+        var sides = animation && /^Coin Flip_(Heads|Tails)(?:_(Heads|Tails))?$/i.exec(animation.name);
+        // in battle every enemy gets the same animation
+        if (!sides || coinInTheAir) return;
+        coinInTheAir = true;
+        var rate = (window.Yanfly && Yanfly.Param && Yanfly.Param.AnimationRate) || 4;
+        setTimeout(function() {
+            coinInTheAir = false;
+            setTextTo(sides.slice(1).filter(Boolean).map(function(side) {
+                return /heads/i.test(side) ? tr("Heads", "Cara") : tr("Tails", "Cruz");
+            }).join(", "));
+        }, Math.max(0, animation.frames.length * rate * 1000 / 60 - 200));
+    }
+
+    var _Game_CharacterBase_requestAnimation = Game_CharacterBase.prototype.requestAnimation;
+    Game_CharacterBase.prototype.requestAnimation = function(animationId) {
+        _Game_CharacterBase_requestAnimation.call(this, animationId);
+        watchCoin(animationId);
+    };
+
+    var _Game_Battler_startAnimation = Game_Battler.prototype.startAnimation;
+    Game_Battler.prototype.startAnimation = function(animationId) {
+        _Game_Battler_startAnimation.apply(this, arguments);
+        watchCoin(animationId);
+    };
 
     // The 6 battle params shown in the equip / status panels (params 2..7 =
     // Attack, Defense, M.Attack, M.Defense, Agility, Luck). Those panels are
@@ -585,12 +991,27 @@
     // HP, MP and active states for each living battle member.
     function describePartyBattleStatus() {
         var members = $gameParty.battleMembers();
-        if (!members || members.length === 0) return "No party members.";
+        if (!members || members.length === 0) return tr("No party members.", "No hay nadie en el grupo.");
         return members.map(function(actor) {
             var parts = [actor.name()];
-            parts.push(TextManager.hp + " " + actor.hp + " of " + actor.mhp);
-            parts.push(TextManager.mp + " " + actor.mp + " of " + actor.mmp);
+            parts.push(TextManager.hp + " " + actor.hp + tr(" of ", " de ") + actor.mhp);
+            parts.push(TextManager.mp + " " + actor.mp + tr(" of ", " de ") + actor.mmp);
             return parts.join(", ") + describeBattlerStates(actor);
+        }).join(". ");
+    }
+
+    // The same on the map, plus hunger: bleeding or starving goes on while walking
+    // and nothing on the map screen says so.
+    function describePartyMapStatus() {
+        var members = $gameParty.battleMembers();
+        if (members.length === 0) return tr("No party members.", "No hay nadie en el grupo.");
+        return members.map(function(actor) {
+            return [
+                actor.name(),
+                TextManager.hp + " " + actor.hp + tr(" of ", " de ") + actor.mhp,
+                TextManager.mp + " " + actor.mp + tr(" of ", " de ") + actor.mmp,
+                describeHunger(actor)
+            ].filter(Boolean).join(", ") + describeBattlerStates(actor);
         }).join(". ");
     }
 
@@ -605,9 +1026,9 @@
     // own member, so this reads e.g. "head: 20 of 20. torso: 35 of 35".
     function describeEnemiesBattleStatus() {
         var members = $gameTroop.aliveMembers();
-        if (!members || members.length === 0) return "No enemies.";
+        if (!members || members.length === 0) return tr("No enemies.", "No hay enemigos.");
         return members.map(function(enemy) {
-            return enemy.name() + ": " + enemy.hp + " of " + enemy.mhp + describeBattlerStates(enemy);
+            return enemy.name() + ": " + enemy.hp + tr(" of ", " de ") + enemy.mhp + describeBattlerStates(enemy);
         }).join(". ");
     }
 
@@ -616,7 +1037,7 @@
         var actor = $gameParty.members()[this.index()];
         if (actor) {
             // interrupt so arrowing across actors jumps straight to the focused one
-            setTextTo(describeActorStatus(actor), true);
+            announceSelection(this, describeActorStatus(actor), true);
         }
     };
 
@@ -650,7 +1071,7 @@
             // polite region a FIFO queue; without interrupt, holding the cursor
             // key across body parts in battle reads each one in order instead of
             // the one currently under the cursor).
-            setTextTo(`${actor.name()}: ${actor.hp} / ${actor.mhp}${describeBattlerStates(actor)}`, true);
+            announceSelection(this, `${actor.name()}: ${actor.hp} / ${actor.mhp}${describeBattlerStates(actor)}`, true);
         }
     }
 
@@ -659,7 +1080,7 @@
         var enemy = this.enemy();
         if (enemy) {
             // interrupt: same reasoning as Window_BattleActor.select above.
-            setTextTo(`${enemy.name()}: ${enemy.hp} / ${enemy.mhp}${describeBattlerStates(enemy)}`, true);
+            announceSelection(this, `${enemy.name()}: ${enemy.hp} / ${enemy.mhp}${describeBattlerStates(enemy)}`, true);
         }
     }
 
@@ -681,7 +1102,7 @@
         if (!item || !item.name) return;
         var value = interpreter.operateValue(params[1], params[2], params[3]);
         if (value <= 0) return;
-        setTextTo("Received " + item.name + (value > 1 ? ", " + value : ""));
+        setTextTo(tr("Received ", "Recibes ") + item.name + (value > 1 ? ", " + value : ""));
     }
 
     Game_Interpreter.prototype.command126 = function() {
@@ -710,7 +1131,7 @@
             var output = `${item.name} 
                 ${this.needsNumber() ? ": " + $gameParty.numItems(item) : ""}. 
                 ${item.description ? replaceIconsWithNames(item.description) : ""}`;
-            setTextTo(output);
+            announceSelection(this, output);
         }
     }
 
@@ -721,11 +1142,11 @@
         overrides.Window_EquipSlot_select.call(this, index);
         if (this._actor && this.index() >= 0) {
             var equipped = this._actor.equips()[this.index()];
-            var output = this.slotName(this.index()) + ": " + (equipped ? equipped.name : "empty");
+            var output = this.slotName(this.index()) + ": " + (equipped ? equipped.name : tr("empty", "vacío"));
             if (equipped && equipped.description) {
                 output += ". " + replaceIconsWithNames(equipped.description);
             }
-            setTextTo(output);
+            announceSelection(this, output);
         }
     }
 
@@ -742,7 +1163,7 @@
         var item = this.item();
         if (!item) {
             // the list includes a null "remove equipment" row
-            setTextTo("Remove equipment");
+            announceSelection(this, tr("Remove equipment", "Quitar equipo"));
             return;
         }
         var parts = [item.name];
@@ -756,11 +1177,11 @@
                 var oldVal = this._actor.param(p);
                 var newVal = tempActor.param(p);
                 if (oldVal !== newVal) {
-                    parts.push($dataSystem.terms.params[p] + " " + oldVal + " to " + newVal);
+                    parts.push($dataSystem.terms.params[p] + " " + oldVal + tr(" to ", " a ") + newVal);
                 }
             }
         }
-        setTextTo(parts.join(". "));
+        announceSelection(this, parts.join(". "));
     }
 
     // Optimize / Clear stay on the command window and only play a sound, so to a
@@ -771,7 +1192,7 @@
         _origCommandOptimize.call(this);
         var actor = this.actor();
         if (actor) {
-            setTextTo("Optimized. " + describeActorParams(actor), true);
+            setTextTo(tr("Optimized. ", "Equipo optimizado. ") + describeActorParams(actor), true);
         }
     };
 
@@ -780,7 +1201,7 @@
         _origCommandClear.call(this);
         var actor = this.actor();
         if (actor) {
-            setTextTo("Equipment cleared. " + describeActorParams(actor), true);
+            setTextTo(tr("Equipment cleared. ", "Equipo retirado. ") + describeActorParams(actor), true);
         }
     };
 
@@ -792,9 +1213,9 @@
         if (item) {
             var output = `${item.name}, 
                 ${this.price(item)} ${TextManager.currencyUnit}, 
-                ${this.isCurrentItemEnabled() ? "" : "unavailable, "}
+                ${this.isCurrentItemEnabled() ? "" : tr("unavailable, ", "no disponible, ")}
                 ${item.description ? replaceIconsWithNames(item.description) : ""}`;
-            setTextTo(output);
+            announceSelection(this, output);
         }
     }
 
@@ -805,7 +1226,7 @@
         if (number >= 0) {
             var output = `${number}, 
                 ${this._price * number} ${TextManager.currencyUnit}`;
-            setTextTo(output);
+            setTextTo(output, true);
         }
     }
 
@@ -823,7 +1244,7 @@
             if (ext && ext.HelpDesc) {
                 try { helpDesc = JSON.parse(ext.HelpDesc); } catch(e) {}
             }
-            setTextTo(helpDesc ? name + ". " + helpDesc : name, true);
+            announceSelection(this, helpDesc ? name + ". " + helpDesc : name, true);
         };
     }
 
@@ -833,17 +1254,17 @@
     // bitmap — nothing a screen reader can read. Hooking select announces whichever
     // slot the cursor lands on, mirroring Window_SavefileStatus.drawContents.
     function describeSavefile(id) {
-        var parts = ["File " + id];
+        var parts = [tr("File ", "Archivo ") + id];
         var info = DataManager.loadSavefileInfo(id);
         if (info) {
             if (info.title) {
                 parts.push(info.title);
             }
             if (info.playtime) {
-                parts.push("Play time " + info.playtime);
+                parts.push(tr("Play time ", "Tiempo de juego ") + info.playtime);
             }
         } else {
-            parts.push("Empty");
+            parts.push(tr("Empty", "Vacío"));
         }
         return parts.join(". ");
     }
@@ -853,8 +1274,19 @@
         if (index >= 0) {
             // interrupt so arrowing quickly through slots jumps straight to the
             // focused one instead of queueing each description
-            setTextTo(describeSavefile(index + 1), true);
+            announceSelection(this, describeSavefile(index + 1), true);
         }
+    };
+
+    // The game confirms a save with a sound alone.
+    Scene_Save.prototype.onSaveSuccess = function() {
+        setTextTo(tr("Game saved in file ", "Partida guardada en el archivo ") + this.savefileId() + ".", true);
+        overrides.Scene_Save_onSaveSuccess.call(this);
+    };
+
+    Scene_Save.prototype.onSaveFailure = function() {
+        setTextTo(tr("The game could not be saved.", "No se pudo guardar la partida."), true);
+        overrides.Scene_Save_onSaveFailure.call(this);
     };
 
     // Name-entry screen (Scene_Name). Two windows cooperate, neither emits Window
@@ -865,7 +1297,7 @@
     // "Page" (case-toggle) button, the "OK" confirm button, or a literal character.
     function describeNameInputChar(inputWindow) {
         if (inputWindow.isPageChange && inputWindow.isPageChange()) {
-            return "Page";
+            return tr("Page", "Página");
         }
         if (inputWindow.isOk && inputWindow.isOk()) {
             return "OK";
@@ -881,7 +1313,7 @@
         }
         var ch = table[page][index];
         if (ch === ' ') {
-            return "space";
+            return tr("space", "espacio");
         }
         return ch; // may be '' / undefined for blank cells; caller guards
     }
@@ -890,9 +1322,8 @@
         overrides.Window_NameInput_select.call(this, index);
         var text = describeNameInputChar(this);
         if (text) {
-            // interrupt so arrowing quickly across the grid jumps straight to the
-            // newly focused character instead of queueing each one
-            setTextTo(text, true);
+            // queued as the screen opens, so the current name is heard first
+            announceSelection(this, text);
         }
     };
 
@@ -924,7 +1355,7 @@
             var text = describeNameInputChar(this);
             var table = (typeof this.table === 'function') ? this.table() : null;
             var pageInfo = (table && table.length > 1)
-                ? "Page " + (this._page + 1) + " of " + table.length + ". "
+                ? tr("Page ", "Página ") + (this._page + 1) + tr(" of ", " de ") + table.length + ". "
                 : "";
             if (text) {
                 setTextTo(pageInfo + text, true);
@@ -936,9 +1367,9 @@
     Window_NameEdit.prototype.initialize = function(actor, maxLength) {
         overrides.Window_NameEdit_initialize.call(this, actor, maxLength);
         if (this._name) {
-            setTextTo("Enter name. Current name: " + this._name);
+            setTextTo(tr("Enter name. Current name: ", "Escribe un nombre. Nombre actual: ") + this._name);
         } else {
-            setTextTo("Enter name.");
+            setTextTo(tr("Enter name.", "Escribe un nombre."));
         }
     };
 
@@ -947,7 +1378,7 @@
         if (added) {
             setTextTo(this._name, true);
         } else {
-            setTextTo("Name is full.", true);
+            setTextTo(tr("Name is full.", "El nombre está completo."), true);
         }
         return added;
     };
@@ -955,7 +1386,7 @@
     Window_NameEdit.prototype.back = function() {
         var removed = overrides.Window_NameEdit_back.call(this);
         if (removed) {
-            setTextTo("Deleted. " + (this._name ? this._name : "Name is empty."), true);
+            setTextTo(tr("Deleted. ", "Borrado. ") + (this._name ? this._name : tr("Name is empty.", "El nombre está vacío.")), true);
         }
         return removed;
     };
@@ -995,7 +1426,7 @@
                 Window_BattleLog.prototype.displayHpDamage = function (target) {
                     overrides.Window_BattleLog_displayHpDamage.call(this, target);
                     if (target.result().hpAffected) {
-                        setTextTo(this.makeHpDamageText(target));
+                        setTextTo(withSpokenMessages(this.makeHpDamageText.bind(this, target)));
                     }
                 }
             }
@@ -1005,7 +1436,7 @@
                 Window_BattleLog.prototype.displayMpDamage = function (target) {
                     overrides.Window_BattleLog_displayMpDamage.call(this, target);
                     if (target.isAlive() && target.result().mpDamage !== 0) {
-                        setTextTo(this.makeMpDamageText(target));
+                        setTextTo(withSpokenMessages(this.makeMpDamageText.bind(this, target)));
                     }
                 }
             }
@@ -1015,7 +1446,7 @@
                 Window_BattleLog.prototype.displayTpDamage = function (target) {
                     overrides.Window_BattleLog_displayTpDamage.call(this, target);
                     if (target.isAlive() && target.result().tpDamage !== 0) {
-                        setTextTo(this.makeTpDamageText(target));
+                        setTextTo(withSpokenMessages(this.makeTpDamageText.bind(this, target)));
                     }
                 }
             }
@@ -1080,26 +1511,37 @@
             if (!becShowsText(Yanfly.Param.BECShowMissText)) {
                 Window_BattleLog.prototype.displayMiss = function (target) {
                     overrides.Window_BattleLog_displayMiss.call(this, target);
-                    var fmt = target.result().physical
-                        ? (target.isActor() ? TextManager.actorNoHit : TextManager.enemyNoHit)
-                        : TextManager.actionFailure;
-                    setTextTo(fmt.format(target.name()));
+                    setTextTo(withSpokenMessages(function() {
+                        var fmt = target.result().physical
+                            ? (target.isActor() ? TextManager.actorNoHit : TextManager.enemyNoHit)
+                            : TextManager.actionFailure;
+                        return fmt.format(target.name());
+                    }));
                 };
             }
 
             if (!becShowsText(Yanfly.Param.BECShowEvaText)) {
                 Window_BattleLog.prototype.displayEvasion = function (target) {
                     overrides.Window_BattleLog_displayEvasion.call(this, target);
-                    var fmt = target.result().physical ? TextManager.evasion : TextManager.magicEvasion;
-                    setTextTo(fmt.format(target.name()));
+                    setTextTo(withSpokenMessages(function() {
+                        var fmt = target.result().physical ? TextManager.evasion : TextManager.magicEvasion;
+                        return fmt.format(target.name());
+                    }));
                 };
             }
 
             if (!becShowsText(Yanfly.Param.BECShowFailText)) {
                 Window_BattleLog.prototype.displayFailure = function (target) {
                     overrides.Window_BattleLog_displayFailure.call(this, target);
+                    // Many enemy "skills" are pure narration ("The stinger is
+                    // throbbing...") and always end up here. The game shows
+                    // nothing, so only report it for the player's own actions.
+                    var subject = BattleManager._subject;
+                    if (subject && subject.isEnemy()) return;
                     if (target.result().isHit() && !target.result().success) {
-                        setTextTo(TextManager.actionFailure.format(target.name()));
+                        setTextTo(withSpokenMessages(function() {
+                            return TextManager.actionFailure.format(target.name());
+                        }));
                     }
                 };
             }
@@ -1115,19 +1557,19 @@
                 var parts = [];
                 if (Yanfly.Param.ISColRecipes && Yanfly.Param.ISColRecipes.length > 0) {
                     parts.push(Yanfly.Param.ISColRecipes + ": " +
-                        $gameSystem.totalRecipes() + " of " + Yanfly.IS.SynthesisRecipeCount);
+                        $gameSystem.totalRecipes() + tr(" of ", " de ") + Yanfly.IS.SynthesisRecipeCount);
                 }
                 if (Yanfly.Param.ISCraftedItems && Yanfly.Param.ISCraftedItems.length > 0) {
                     parts.push(Yanfly.Param.ISCraftedItems + ": " +
-                        $gameSystem.synthedItems().length + " of " + Yanfly.IS.SynthesisItemTotal);
+                        $gameSystem.synthedItems().length + tr(" of ", " de ") + Yanfly.IS.SynthesisItemTotal);
                 }
                 if (Yanfly.Param.ISCraftedWeapons && Yanfly.Param.ISCraftedWeapons.length > 0) {
                     parts.push(Yanfly.Param.ISCraftedWeapons + ": " +
-                        $gameSystem.synthedWeapons().length + " of " + Yanfly.IS.SynthesisWeaponTotal);
+                        $gameSystem.synthedWeapons().length + tr(" of ", " de ") + Yanfly.IS.SynthesisWeaponTotal);
                 }
                 if (Yanfly.Param.ISCraftedArmors && Yanfly.Param.ISCraftedArmors.length > 0) {
                     parts.push(Yanfly.Param.ISCraftedArmors + ": " +
-                        $gameSystem.synthedArmors().length + " of " + Yanfly.IS.SynthesisArmorTotal);
+                        $gameSystem.synthedArmors().length + tr(" of ", " de ") + Yanfly.IS.SynthesisArmorTotal);
                 }
                 if (parts.length > 0) {
                     setTextTo(parts.join(". "));
@@ -1150,17 +1592,30 @@
                         text += ": " + replaceIconsWithNames(item.description);
                     }
                     if (!this.isCurrentItemEnabled()) {
-                        text += ". Cannot craft yet.";
+                        text += tr(". Cannot craft yet.", ". Aún no se puede fabricar.");
                     }
-                    setTextTo(text);
+                    announceSelection(this, text);
                 }
             };
         }
 
         if (Imported.YEP_GabWindow) {
             var originalDrawText = Window_Gab.prototype.drawGabText;
+            // Returning from a menu or battle shows the message that was still on
+            // screen again; it has been spoken already.
+            var restoredGab = null;
+            var originalRestoreGabs = Window_Gab.prototype.restoreGabs;
+            Window_Gab.prototype.restoreGabs = function() {
+                var shown = this._battle ? $gameTemp._currentBattleGab : $gameTemp._currentMapGab;
+                restoredGab = shown && shown.length > 0 ? shown : null;
+                originalRestoreGabs.call(this);
+            };
             Window_Gab.prototype.drawGabText = function () {
                 originalDrawText.call(this);
+                if (restoredGab && this._currentGab === restoredGab) {
+                    restoredGab = null;
+                    return;
+                }
                 if (this._text && this._text.length > 0) {
                     // GabText events (e.g. HUNGER_of_* common events) embed raw
                     // \N[n] actor-name escape codes; resolve them the same way
@@ -1177,15 +1632,22 @@
         createSrAnnounceElement();
         createSrAssertiveElement();
         createSrLogElement();
+        openSpeechLog();
+        startSpeechHelper();
+
+        function togglePause() {
+            if (!(SceneManager._scene instanceof Scene_Map)) return false;
+            if ($gameMap && $gameMap.isEventRunning()) return false;
+            _srMapPaused = !_srMapPaused;
+            setTextTo(_srMapPaused ? tr("Paused. Enemies frozen.", "En pausa. Enemigos congelados.") : tr("Resumed.", "Reanudado."), true);
+            return true;
+        }
 
         document.addEventListener('keydown', function(event) {
             if (event.keyCode !== 80) return; // P
-            if (!(SceneManager._scene instanceof Scene_Map)) return;
-            if ($gameMap && $gameMap.isEventRunning()) return;
-            event.preventDefault();
-            _srMapPaused = !_srMapPaused;
-            setTextTo(_srMapPaused ? "Paused. Enemies frozen." : "Resumed.", true);
+            if (togglePause()) event.preventDefault();
         });
+        window.ScreenReaderAccess.onGamepad('rightTrigger', togglePause);
 
         // Tab reads draw-only status panels on demand. In battle Tab reads the whole
         // party's HP/MP/states and Shift+Tab reads every living enemy's HP/states
@@ -1195,20 +1657,30 @@
         // actor scenes Tab reads the current actor's attributes (the equip/status
         // attribute panel is also draw-only). Works in any scene exposing actor()
         // (Equip, Status, Skill — all extend Scene_MenuBase).
-        document.addEventListener('keydown', function(event) {
-            if (event.keyCode !== 9) return; // Tab
+        // On a gamepad: View, and X + View for the enemies.
+        function readStatus(enemies) {
             var scene = SceneManager._scene;
             if (scene instanceof Scene_Battle) {
-                event.preventDefault();
-                setTextTo(event.shiftKey ? describeEnemiesBattleStatus() : describePartyBattleStatus(), true);
-                return;
+                setTextTo(enemies ? describeEnemiesBattleStatus() : describePartyBattleStatus(), true);
+                return true;
             }
-            if (!scene || typeof scene.actor !== 'function') return;
+            if (scene instanceof Scene_Map) {
+                if ($gameMessage.isBusy()) return false;
+                setTextTo(describePartyMapStatus(), true);
+                return true;
+            }
+            if (!scene || typeof scene.actor !== 'function') return false;
             var actor = scene.actor();
-            if (!actor) return;
-            event.preventDefault();
+            if (!actor) return false;
             setTextTo(actor.name() + ". " + describeActorParams(actor), true);
+            return true;
+        }
+
+        document.addEventListener('keydown', function(event) {
+            if (event.keyCode !== 9) return; // Tab
+            if (readStatus(event.shiftKey)) event.preventDefault();
         });
+        window.ScreenReaderAccess.onGamepad('view', readStatus);
 
         if (process.versions.chromium) {
             var majorVersionRegex = /^\d+/;

@@ -4,8 +4,7 @@
 ![License](https://img.shields.io/github/license/aefren/fear-and-hunger-accessibility)
 
 A work-in-progress mod that adds screen reader support (NVDA, JAWS, VoiceOver) to
-**Fear & Hunger 1**, making the game playable without sight and without any external
-TTS bridge.
+**Fear & Hunger 1**, making the game playable without sight.
 
 ## Status
 
@@ -18,12 +17,21 @@ altars, readable notes, fire and light sources, and caged captives. See
 
 ## How it works
 
-Fear & Hunger runs on RPG Maker MV (NW.js / Chromium), so the game has a real DOM. The
-mod injects a hidden `aria-live` region into that DOM and pushes game text into it. Any
-screen reader that listens to live regions (NVDA, JAWS, VoiceOver) picks it up
-automatically — no Tolk, SAPI, or external TTS is needed. Map navigation aids use
+On Windows, the mod speaks directly through your screen reader using
+[Prism](https://github.com/ethindp/prism), which supports NVDA, JAWS, ZDSR and several
+others, and also sends the text to a braille display. A small helper program
+(`FnhSpeech.exe`) does this: it starts and closes together with the game.
+
+When that is not possible — Narrator, macOS, Linux, or the helper is missing — the mod
+falls back to hidden `aria-live` regions inside the game window, which any screen reader
+that listens to live regions can pick up. The switch is automatic, also if you restart
+your screen reader while playing. Map navigation aids use
 positional stereo audio (pan for horizontal offset, pitch for vertical) so points of
 interest can be located by ear.
+
+In lists with at least two entries, a short rising tone marks the first item and
+a falling tone marks the last. This also works with **A / S** on the map. Both
+tones follow the sound effects volume and add no words to the spoken item.
 
 ## Controls
 
@@ -37,6 +45,11 @@ new keys:
 - **I** — open the full list of nearby interactables as a menu, instead of stepping
   through them one by one. Pick an entry with **Z / Enter / Space** to start its beacon;
   press **I** again (or cancel) to stop tracking.
+- **G** — walk to the element you picked with **A / S** or in the **I** list. Your character
+  stops beside it, facing it, and the confirm sound plays: press **Z** to interact.
+- **E / Shift+E** — next / previous exit of the current map, at any distance. Each press
+  reads the exit, how many steps away it is and which way to start walking, and starts a
+  beacon that leads you there along a walkable route.
 - **R** — scan for floor traps around you and announce any within range.
 - **Shift+S** — open the sonar sounds tutorial: a menu listing every sonar sound and
   what it marks on the map. Arrow through the entries and press **Z / Enter / Space**
@@ -45,12 +58,43 @@ new keys:
 - **Tab / Shift+Tab** — read on-screen stat panels that never take keyboard focus. In
   the **equipment**, **status** and **skill** menus, **Tab** announces the selected
   character's attributes. In **battle**, **Tab** reads the whole party's HP/MP and
-  status effects, and **Shift+Tab** reads every living enemy's HP and status effects.
+  status effects, and **Shift+Tab** reads every living enemy's HP and status effects. On
+  the **map**, **Tab** reads the party's body, mind, hunger and states.
+
+**Xbox controller.** The game itself uses **A** (confirm), **B** (cancel), **Y** (main
+menu), **X** (hold for Shift), **LB / RB** (previous / next page or character), and the
+D-pad or left stick to move. The mod adds:
+
+- **Right stick left / right** — previous / next interactable element (same as A / S).
+- **Press the left stick** — walk to the picked element (G).
+- **Right stick down / up** — next / previous exit (E / Shift+E).
+- **Press the right stick** — list of nearby interactables, or stop tracking (I).
+  Inside the list, press it again to close, or move it left / right to browse.
+- **Left trigger** — scan for floor traps (R).
+- **Right trigger** — pause and resume (P).
+- **View** — read stats (Tab); hold **X** and press **View** in battle for the enemies
+  (Shift+Tab).
+- **Menu** — open or close the sonar sounds tutorial (Shift+S).
 
 **Iterating (A / S).** Nearby interactables are sorted by distance, closest first. The
-list refreshes every time you take a step: right after moving, **A** selects the closest
-element and **S** the next one out; while standing still, **A / S** walk back and forth
-through the list. Elements out of range or hidden behind a wall are skipped.
+list refreshes every time you take a step: right after moving, either key selects the
+closest element; while standing still, **A / S** walk back and forth through the list. A
+short tone marks the first and last element. Elements out of range or hidden behind a wall
+are skipped, and so are containers you have already emptied (the **I** list keeps them).
+
+Picking a trap only reads it: no beacon ever leads you onto one.
+
+**Walking to an element (G).** The walk stops if you move, press **G** again, get a message or
+open a menu, or if an enemy in sight gets within three tiles. It never takes you to exits,
+enemies or traps, and it refuses when the only way crosses a trap. It does not avoid enemies.
+
+**Finding exits (E).** Exits are passages, closed doors, stairs and hatches you can reach on
+foot, sorted by walking distance, with locked doors last. What lies behind a closed door is not listed until you open
+it. The destination is named once you have been there. The beacon sounds from the end of the
+current straight stretch; when you reach it, it moves to the next corner. If you leave the
+route, it finds a new one from where you are. If you look at an element on the way, press
+**E** once to go back to the exit you were following. Routes go around armed traps and ambush spots when possible, but
+they do not avoid enemies.
 
 **Positional sound.** Both the A/S beacon and the always-on sonars place each sound in
 space so you can locate its source by ear: **pan** (left/right) gives the horizontal
@@ -95,13 +139,15 @@ simply repeats Tab.
 Core:
 
 - **ScreenReaderAccess** — surfaces all game text (menus, dialogue, choices, battle) to
-  the screen reader via the hidden `aria-live` region.
+  the screen reader, through Prism or the hidden `aria-live` regions.
 
 Map navigation:
 
 - **WallBump** — audio feedback when you walk into a wall.
 - **InteractableElementsMenu** — hotkey menu of nearby interactable map elements, with
   quick previous/next selection and a positional tracking beacon.
+- **ExitFinder** — lists the exits you can walk to and guides you along the route (**E**).
+- **AutoWalk** — walks to the picked element with one button (**G**).
 - **DoorSonar** — spatial sonar for doors.
 - **EnemySonar** — spatial sonar for on-map enemies.
 - **ContainerSonar** — spatial sonar for searchable containers.
@@ -139,7 +185,7 @@ Map navigation:
    administrator permission, which is needed to write into the game folder — accept that
    too.
 3. The installer finds your Steam copy of Fear & Hunger automatically, copies the
-   plugins, and registers them (keeping a backup of your `plugins.js`). If it can't find
+   plugins and the speech helper, and registers them (keeping a backup of your `plugins.js`). If it can't find
    the game, it asks you to paste the game folder path.
 4. Launch the game with your screen reader running.
 
@@ -159,6 +205,8 @@ was before. On macOS or Linux, use the manual method below.
    {"name":"ScreenReaderAccess","status":true,"description":"Core screen reader support","parameters":{}},
    {"name":"WallBump","status":true,"description":"Audio feedback on wall collision","parameters":{}},
    {"name":"InteractableElementsMenu","status":true,"description":"Hotkey menu of interactable map elements","parameters":{}},
+   {"name":"ExitFinder","status":true,"description":"Finds exits and guides the player to them","parameters":{}},
+   {"name":"AutoWalk","status":true,"description":"Walks to the selected element","parameters":{}},
    {"name":"DoorSonar","status":true,"description":"Spatial sonar for doors","parameters":{}},
    {"name":"EnemySonar","status":true,"description":"Spatial sonar for on-map enemies","parameters":{}},
    {"name":"ContainerSonar","status":true,"description":"Spatial sonar for searchable containers","parameters":{}},
@@ -175,16 +223,19 @@ was before. On macOS or Linux, use the manual method below.
    {"name":"SonarTutorialMenu","status":true,"description":"Sonar sounds tutorial menu (Shift+S)","parameters":{}}
    ```
 
-3. Launch the game with your screen reader active.
+3. Create `www/js/speech/` in the game folder. On Windows, copy the contents of
+   `speech/bin/` into it. On macOS and Linux, copy just `list-first.wav` and
+   `list-last.wav` for the list tones. Speech uses `aria-live` when Prism is unavailable.
+4. Launch the game with your screen reader active.
 
 ### Updating
 
-To move to a newer version, download the new release and run **`install.bat`** again —
+Close the game first. To move to a newer version, download the new release and run **`install.bat`** again —
 there is no need to uninstall first. It overwrites the plugin files with the new
 versions and registers any plugins added since your last install, while leaving the
 original `plugins.js` backup from your first install untouched, so a later
 **`uninstall.bat`** still restores the vanilla game. (Updating by hand works the same
-way: re-copy the `.js` files from `plugins/` and add any new `$plugins` entries that the
+way: re-copy the `.js` files from `plugins/` and the contents of `speech/bin/`, and add any new `$plugins` entries that the
 release notes mention.)
 
 ## Installing language mods (translations)
@@ -243,6 +294,9 @@ Fear & Hunger to use it; no game assets are included in this repository.
 - **ScreenReaderAccess**, **WallBump**, and **InteractableElementsMenu** are adapted from
   [rpgmaker-mv-access](https://github.com/craigbrett17/rpgmaker-mv-access) by Craig Brett,
   licensed under the MIT License.
+- [Prism](https://github.com/ethindp/prism) 0.18.4 by Ethin Probst and contributors
+  provides screen reader output. `prism.dll` is the unmodified official build, under the
+  Mozilla Public License 2.0; its notices are in `speech/bin/LICENSES`.
 - All other plugins (the spatial sonars and TrapWarning) are original work for this mod.
 
 ## License

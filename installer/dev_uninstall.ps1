@@ -13,6 +13,7 @@ try {
         throw "No dev game copy found at '$game'. Expected a 'Fear & Hunger' folder (with a 'www' subfolder) next to the repo."
     }
     Write-Ok "Found dev game at: $game"
+    Assert-GameClosed $game
 
     $pluginsDir = Join-Path $game 'www\js\plugins'
     $pluginsJs  = Join-Path $game 'www\js\plugins.js'
@@ -32,6 +33,7 @@ try {
         $f = Join-Path $pluginsDir ($n + '.js')
         if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
     }
+    Remove-SpeechHelper -Game $game
     Write-Ok "Removed plugin files."
 
     if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force }

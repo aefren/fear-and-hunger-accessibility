@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A screen-reader accessibility mod for **Fear & Hunger 1** (an RPG Maker MV game running
 on NW.js / Chromium). It is a set of RPG Maker MV plugins — plain browser JavaScript, no
-build step, no package manager. The game is not in this repo (it's gitignored); you edit
+package manager, no build step — plus one small C# helper for speech (`speech/`). The game is not in this repo (it's gitignored); you edit
 the `.js` files in `plugins/` and copy them into a game install to test.
 
 See `README.md` for the player-facing feature list and controls, and `PLAN.md` for the
@@ -16,15 +16,20 @@ roadmap and progress checklist.
 
 - **All commit messages and GitHub releases (tag names, titles, and bodies) must be in English**, even when the conversation is in Spanish. The repository's public record stays English.
 - Chat replies follow the user's language.
+- Text the mod itself speaks goes through `ScreenReaderAccess.tr(en, es)`; never announce a bare English string.
 - The mod is bilingual (English + community Spanish translation); user-facing in-game text and `README.md` stay bilingual as already established.
 
 ## Dev workflow
 
-There is no compile/lint/test tooling. The "test" loop is: edit a plugin, install it into
+There is no lint/test tooling, and the plugins need no compiling. Only after changing
+`speech/FnhSpeech.cs`, run `speech/build.ps1` (it uses the C# 5 compiler that ships with
+Windows) and commit the rebuilt `speech/bin/FnhSpeech.exe`. Release zips must include
+`speech/bin/`; the installer refuses to run without it. The "test" loop is: edit a plugin, install it into
 a local game copy, launch the game with a screen reader, and listen.
 
 - Keep a game copy in a `Fear & Hunger/` folder next to the repo (gitignored). Then:
   - `dev_install.bat` → copies `plugins/*.js` into that local copy's `www/js/plugins/` and registers them in `plugins.js` (keeping a `.a11y-bak` backup).
+  - The dev copy logs everything spoken to `www/js/speech/speech.log` (time, output, interrupt/queue). Delete the file to turn logging off.
   - `dev_uninstall.bat` → restores the backup.
 - `install.bat` / `uninstall.bat` are the **end-user** installers: they auto-locate the Steam install of the game via the registry + `libraryfolders.vdf` (see `installer/_lib.ps1`).
 - All installer logic lives in `installer/*.ps1` (Windows PowerShell 5.1 — no `pwsh` required). The `.bat` files are thin launchers. Shared functions are in `installer/_lib.ps1`.
@@ -40,21 +45,41 @@ enforces this ordering (`Get-ModPluginNames` in `_lib.ps1`).
 
 ### Core: `ScreenReaderAccess.js`
 
-The foundation. Fear & Hunger has a real DOM (Chromium), so instead of an external TTS
-bridge (Tolk/SAPI), this plugin injects hidden `aria-live` regions (`#sr-announce`
-polite, `#sr-announce-assertive`) into the page and pushes game text into them. Any screen
-reader listening to live regions (NVDA/JAWS/VoiceOver) reads it. It hooks RPG Maker /
+The foundation. It has two speech outputs and uses exactly one at a time:
+
+1. **Prism**, whenever the helper reports a connected screen reader. The game's NW.js is
+   32-bit (0.29.0, Chromium 65, Node 9.7.1) and Prism ships no 32-bit Windows build, so
+   `speech/bin/FnhSpeech.exe` (x64, installed to `www/js/speech/`) loads `prism.dll` and
+   takes lines over stdin. The protocol is documented at the top of `FnhSpeech.cs`.
+2. **`aria-live` regions** (`#sr-announce` polite, `#sr-announce-assertive`) in every other
+   case: helper missing or dead, no supported reader, Narrator, macOS, Linux,
+   or the game window in the background (where screen readers ignore them, as intended).
+
+Unlike live regions, Prism speaks *every* queued line, so repeated announcements are
+audible. Cursor windows must use `announceSelection`, which interrupts while the player
+moves the cursor (never on confirm), and queues a single announcement when a window opens (the engine
+selects the first entry two or three times). It hooks RPG Maker /
 Yanfly window methods (menus, dialogue, choices, battle text) to route their text through
 a sanitize + announce path.
 
 It exposes `window.ScreenReaderAccess.announce(message, interrupt)` as the shared speech
 API that sibling plugins (e.g. `TrapWarning`) call instead of touching the DOM directly.
 
+Mod functions must work from both keyboard and Xbox controller: put the action in one
+function, call it from the `keydown` listener and register it with
+`ScreenReaderAccess.onGamepad(control, handler)`. Controls already taken are listed in the
+README. Hooks on game behaviour should watch windows or `Input` actions, never key codes.
+
+The first and last entry of any list are marked with a tone (`playListBoundary`,
+`speech/bin/list-*.wav`), not with words: prefer sounds over extra speech.
+
 ### Map navigation plugins
 
 - `WallBump.js` — audio cue on walking into a wall (keys off collision, text-independent).
 - `InteractableElementsMenu.js` — the **A/S** step-through and **I** menu of nearby interactables, with a positional tracking beacon.
-- `TrapWarning.js` — the manual **R** trap scan.
+- `ExitFinder.js` — the **E** exit list: breadth-first search over the walkable tiles, with a corner-by-corner route. It drives the beacon of `InteractableElementsMenu` through `window.AccessibilityElements`.
+- `AutoWalk.js` — the **G** walk to the element under the beacon, over `ExitFinder`'s route search (`AccessibilityExits.routeTo`). Steps go through `Game_Player.executeMove`, so events, encounters and hunger count as usual.
+- `TrapWarning.js` — the manual **R** trap scan. An arrow trap is the invisible tile that fires it, not the arrow event, which waits parked elsewhere.
 - `SonarTutorialMenu.js` — the **Shift+S** sound-legend menu.
 - The **Sonar family**: `DoorSonar`, `EnemySonar`, `ContainerSonar`, `CorpseSonar`, `AltarSonar`, `NoteSonar`, `FireSonar`, `CageSonar`, `SacrificeSonar`, `ItemSonar`, `SecretSonar`. Each is an always-on spatial ping for one category of map object.
 

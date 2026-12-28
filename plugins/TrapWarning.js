@@ -40,10 +40,10 @@
  * on one. This plugin closes that gap.
  *
  * Detection (runtime, no hard-coded coordinates):
- *   - Named traps (bearTrap, gas_trap, rusty_nail...), arrow mechanisms and trap
- *     sprites (!traps, $spike_trap...) are recognised. Invisible arrow_check
- *     controller events are deliberately excluded so one mechanism is not
- *     reported twice.
+ *   - Named traps (bearTrap, gas_trap, rusty_nail...), arrow trigger tiles and trap
+ *     sprites (!traps, $spike_trap...) are recognised. An arrow
+ *     trap is the invisible tile that fires it, not the arrow, which waits
+ *     parked elsewhere on the map.
  *   - Floor-collapse tiles ("You hear a crack underneath your feet...") carry
  *     default event names (EV089...), so they are recognised by that warning
  *     text on a player-touch page instead. 13 exist across maps 3/31/53/93/181.
@@ -75,13 +75,19 @@
     var dangerSound = parameters['Danger Sound'];
     if (dangerSound === undefined) dangerSound = 'bear_trap_hepriest909';
 
+    // Wording that matches the installed game data (see ScreenReaderAccess).
+    function tr(en, es) {
+        var api = window.ScreenReaderAccess;
+        return api && api.tr ? api.tr(en, es) : en;
+    }
+
     // Cardinal neighbours, in RPG Maker numpad direction codes, paired with the
     // label spoken for a trap sitting on that adjacent tile.
     var CARDINALS = [
-        { code: 8, label: 'north', dx: 0, dy: -1 },
-        { code: 2, label: 'south', dx: 0, dy: 1 },
-        { code: 6, label: 'east', dx: 1, dy: 0 },
-        { code: 4, label: 'west', dx: -1, dy: 0 }
+        { code: 8, label: { en: 'north', es: 'norte' }, dx: 0, dy: -1 },
+        { code: 2, label: { en: 'south', es: 'sur' }, dx: 0, dy: 1 },
+        { code: 6, label: { en: 'east', es: 'este' }, dx: 1, dy: 0 },
+        { code: 4, label: { en: 'west', es: 'oeste' }, dx: -1, dy: 0 }
     ];
 
     // Event ids of traps that were adjacent after the previous step, so a trap is
@@ -134,9 +140,8 @@
     // collapsed crack flips its self-switch A (its "hole" page), so the shared
     // isArmedTrap() check silences it once sprung, same as a snapped bear trap.
     var TRAP_NAME_RE = /trap|rusty_nail/i;
-    var ARROW_MECHANISM_NAME_RE = /^(?:arrow\d+|heavyarrow\d*)$/i;
+    var ARROW_NAME_RE = /^(?:arrow\d+|heavyarrow\d*)$/i;
     var TRAP_SPRITE_RE = /^(?:\$beartrap|!traps|\$spike_trap2?)$/i;
-    var ARROW_SPRITE_RE = /^\$arrow(?:\d+)?$/i;
 
     function activePage(event) {
         if (!event || event._pageIndex < 0) return null;
@@ -152,17 +157,27 @@
         return (page && page.image && page.image.characterName) || '';
     }
 
+    // Arrow traps are fired by an invisible floor tile: stepping on it places the
+    // arrow event in front of its wall slit and sends it flying. That tile is the
+    // danger. The arrow itself waits parked in a corner of the map, so it is not
+    // reported. Only the active page counts: while the arrow flies the tile is
+    // switched off, and it re-arms afterwards.
+    function isArrowPlate(event) {
+        var page = activePage(event);
+        if (!page || (page.trigger !== 1 && page.trigger !== 2)) return false;
+        return page.list.some(function (c) {
+            if (c.code !== 203 && c.code !== 205) return false;
+            var target = c.parameters[0] > 0 && $dataMap.events[c.parameters[0]];
+            return !!target && ARROW_NAME_RE.test(target.name);
+        });
+    }
+
     function isTrapEvent(event) {
         var data = (typeof event.event === 'function') ? event.event() : null;
         if (!data) return false;
         var name = data.name || '';
-        // arrow_check is an invisible parallel controller paired with the
-        // physical arrow event. Reporting both creates duplicate targets.
-        if (/^arrow_check$/i.test(name)) return false;
-        if (TRAP_NAME_RE.test(name) || ARROW_MECHANISM_NAME_RE.test(name)) return true;
-        var sprite = activeSprite(event);
-        if (TRAP_SPRITE_RE.test(sprite) || ARROW_SPRITE_RE.test(sprite)) return true;
-        return isCrackTrapEvent(event);
+        if (TRAP_NAME_RE.test(name) || TRAP_SPRITE_RE.test(activeSprite(event))) return true;
+        return isArrowPlate(event) || isCrackTrapEvent(event);
     }
 
     // An armed (still dangerous) trap. Bear traps that have snapped turn their
@@ -190,16 +205,16 @@
         isArmed: isArmedTrap,
         armedEvents: armedTraps,
         maxScan: maxScan,
-        label: function () { return 'Trap'; }
+        label: function () { return tr('Trap', 'Trampa'); }
     };
 
     // Spoken offset, matching InteractableElementsMenu phrasing ("2 down 1 left").
     function offsetText(dx, dy) {
         var parts = [];
-        if (dy < 0) parts.push(Math.abs(dy) + ' up');
-        if (dy > 0) parts.push(dy + ' down');
-        if (dx < 0) parts.push(Math.abs(dx) + ' left');
-        if (dx > 0) parts.push(dx + ' right');
+        if (dy < 0) parts.push(Math.abs(dy) + tr(' up', ' arriba'));
+        if (dy > 0) parts.push(dy + tr(' down', ' abajo'));
+        if (dx < 0) parts.push(Math.abs(dx) + tr(' left', ' izquierda'));
+        if (dx > 0) parts.push(dx + tr(' right', ' derecha'));
         return parts.join(' ');
     }
 
@@ -214,7 +229,7 @@
         });
 
         if (traps.length === 0) {
-            announce('No traps nearby.');
+            announce(tr('No traps nearby.', 'No hay trampas cerca.'));
             return;
         }
 
@@ -224,7 +239,7 @@
 
         var parts = traps.slice(0, maxReported).map(function (t) {
             var text = offsetText(t.ev.x - px, t.ev.y - py);
-            return 'Trap, ' + text;
+            return tr('Trap, ', 'Trampa, ') + text;
         });
         announce(parts.join('. ') + '.');
     }
@@ -251,14 +266,14 @@
                 if (!isArmedTrap(events[j])) continue;
                 var id = events[j]._eventId;
                 currentIds[id] = true;
-                if (!lastAdjacentIds[id]) fresh.push(dir.label);
+                if (!lastAdjacentIds[id]) fresh.push(tr(dir.label.en, dir.label.es));
             }
         }
 
         lastAdjacentIds = currentIds;
 
         if (fresh.length === 0) return;
-        announce('Trap ' + fresh.join(', ') + '.');
+        announce(tr('Trap ', 'Trampa ') + fresh.join(', ') + '.');
         if (dangerSound) {
             AudioManager.playStaticSe({ name: dangerSound, volume: 80, pitch: 100, pan: 0 });
         }
@@ -270,11 +285,21 @@
         warnAdjacentTraps();
     };
 
+    function requestScan() {
+        if (!(SceneManager._scene instanceof Scene_Map)) return false;
+        if ($gameMap && $gameMap.isEventRunning()) return false;
+        // some story scenes show messages from parallel events
+        if ($gameMessage && $gameMessage.isBusy()) return false;
+        scanTraps();
+        return true;
+    }
+
     document.addEventListener('keydown', function (event) {
         if (event.keyCode !== triggerKey) return;
-        if (!(SceneManager._scene instanceof Scene_Map)) return;
-        if ($gameMap && $gameMap.isEventRunning()) return;
-        event.preventDefault();
-        scanTraps();
+        if (requestScan()) event.preventDefault();
     });
+
+    if (window.ScreenReaderAccess && window.ScreenReaderAccess.onGamepad) {
+        window.ScreenReaderAccess.onGamepad('leftTrigger', requestScan);
+    }
 })();

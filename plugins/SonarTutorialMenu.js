@@ -174,8 +174,8 @@
     ];
 
     var OPENING = {
-        en: 'Sonar tutorial. Up/down: move. Space/Enter: play sound.',
-        es: 'Tutorial de sonar. Arriba/abajo: moverse. Espacio/Enter: reproducir sonido.'
+        en: 'Sonar tutorial. Up/down: move. Space, Enter or A button: play sound.',
+        es: 'Tutorial de sonar. Arriba/abajo: moverse. Espacio, Enter o botón A: reproducir sonido.'
     };
 
     function entryLabel(entry) {
@@ -208,19 +208,29 @@
     document.addEventListener('keydown', function (event) {
         if (event.keyCode !== triggerKey) return;
         if (requireShift && !event.shiftKey) return;
+        if (toggleMenu()) event.preventDefault();
+    });
+
+    if (window.ScreenReaderAccess && window.ScreenReaderAccess.onGamepad) {
+        window.ScreenReaderAccess.onGamepad('menu', toggleMenu);
+    }
+
+    function toggleMenu() {
         var scene = SceneManager._scene;
         if (scene instanceof Scene_SonarTutorialMenu) {
-            event.preventDefault();
+            // popping twice would leave the map as well
+            if (SceneManager.isSceneChanging()) return false;
             SoundManager.playCancel();
             SceneManager.pop();
-            return;
+            return true;
         }
-        if (!(scene instanceof Scene_Map)) return;
-        if ($gameMap && $gameMap.isEventRunning()) return;
-        if ($gameMessage && $gameMessage.isBusy()) return;
-        event.preventDefault();
+        // while the map is still loading, opening a menu crashes the game
+        if (!(scene instanceof Scene_Map) || !scene.isActive() || SceneManager.isSceneChanging()) return false;
+        if ($gameMap && $gameMap.isEventRunning()) return false;
+        if ($gameMessage && $gameMessage.isBusy()) return false;
         SceneManager.push(Scene_SonarTutorialMenu);
-    });
+        return true;
+    }
 
     function Scene_SonarTutorialMenu() {
         this.initialize.apply(this, arguments);

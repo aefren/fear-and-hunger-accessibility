@@ -9,10 +9,17 @@ if (-not (Test-Path -LiteralPath $PluginSrc)) {
     exit 1
 }
 
+$SpeechSrc = Join-Path (Split-Path $PSScriptRoot -Parent) 'speech\bin'
+if (-not (Test-Path -LiteralPath (Join-Path $SpeechSrc 'FnhSpeech.exe'))) {
+    Write-Err "Cannot find the 'speech' folder next to the installer. Unzip the whole download first."
+    exit 1
+}
+
 try {
     Write-Step "Looking for the game..."
     $game = Resolve-GameFolder
     Write-Ok "Found game at: $game"
+    Assert-GameClosed $game
 
     $pluginsDir = Join-Path $game 'www\js\plugins'
     $pluginsJs  = Join-Path $game 'www\js\plugins.js'
@@ -28,6 +35,9 @@ try {
 
     Copy-Item -Path (Join-Path $PluginSrc '*.js') -Destination $pluginsDir -Force
     Write-Ok "Copied plugin files."
+
+    Install-SpeechHelper -Source $SpeechSrc -Game $game
+    Write-Ok "Copied the speech helper (Prism)."
 
     $res = Add-PluginsToList -PluginsJsPath $pluginsJs -Names $names
     if ($res -eq 'already') { Write-Ok "Plugins were already registered." }
